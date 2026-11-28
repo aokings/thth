@@ -154,3 +154,23 @@ def test_remote_read_board_goes_through_for_the_main_lane_key(main_world):
     assert got["workspace"] == "main"
     assert got["rc"] == 0, got["stderr"]
     assert "accounts" in json.loads(got["stdout"])
+
+
+def test_after_the_worker_makes_a_main_lane_key_the_next_check_still_passes(main_world, monkeypatch, capsys):
+    """第24 11/28 23:54: 表を脇へ置いても、Worker に残っていた lane_key の頼みを worker が拾って表を作り直した。
+    頼みを処理して main のレーンの鍵ができたあとの次の一巡の検めで、worker が落ちないこと。"""
+    from thth import activity, lane_keys, worker
+    root, path = main_world
+    (root / "workspaces.json").write_text(json.dumps({"schema": "thth.workspaces/1", "unlisted": "main",
+                                                      "workspaces": {"main": {"owner": OWNER, "lead": "media-hub"}},
+                                                      "media": {}}))
+    lane_keys.change("main", lambda keys: keys.clear() or True)  # 脇へ置いたあとの形（表に行が無い）
+    _quiet_worker(monkeypatch)
+    worker.run_once(path)
+    # Worker に残っていた頼み（読むだけのコネクタ）を拾って、main の表に作る。
+    got = activity.apply(OWNER, {"id": "C" * 43, "kind": "lane_key", "workspace": None, "lane": LANE,
+                                 "sha256": _key("again"), "writes": False}, path)
+    assert got["outcome"] == "done" and got["workspace"] == "main", got
+    assert [row["lane"] for row in lane_keys.read("main")] == [LANE]
+    worker.run_once(path)  # 次の一巡
+    assert "lane_key_environment_refused" not in capsys.readouterr().err
