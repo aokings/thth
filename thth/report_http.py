@@ -21,7 +21,7 @@ import threading
 import sys
 
 from .report_service import ReportContext, ReportServiceError, execute_report
-from .report_isolation import IsolationError, validate_environment, read_registry_ledger, registry_project
+from .report_isolation import IsolationError, validate_context, read_registry_ledger, registry_project
 
 MAX_BODY = 16384
 MAX_CONFIG = 131072
@@ -162,7 +162,13 @@ class PrivateReportServer(HTTPServer):
         self.credentials_path = Path(credentials_path).absolute()
         root, credentials = load_credentials(self.credentials_path)
         for _, _, _, context in credentials:
-            validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin", allow_empty=True)  # Fail before binding.
+            try:
+                validate_context(root, context)  # Fail before binding.
+            except IsolationError as exc:
+                # レーンの鍵の行は、その行の頼みだけ 503 にして口を開ける（worker と同じ・6.0.0 本番 11/28）。
+                if context.lane is None:
+                    raise
+                print(f"lane_key_environment_refused: {context.workspace} {context.lane} {exc}", file=sys.stderr)
         self.executor = executor
         if socket_path is not None:
             path = Path(socket_path).absolute()
@@ -332,7 +338,7 @@ class ReportHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError, OverflowError):
             return self._reply(400, {"error": "invalid_request"})
         try:
-            validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin", allow_empty=True)
+            validate_context(root, context)
         except IsolationError:
             return self._reply(503, {"error": "environment_unavailable"})
         try:

@@ -64,9 +64,17 @@ def expire_leftover_jobs():
 def run_once(credentials_path):
     from .report_http import load_credentials
     root, credentials=load_credentials(Path(credentials_path))
-    from .report_isolation import validate_environment
+    from .report_isolation import IsolationError, validate_context
+    import sys
     for item in credentials:
-        validate_environment(root,item[3].allowed_accounts,allow_unreadable=item[3].scope=='admin',allow_empty=True)
+        try:
+            validate_context(root,item[3])
+        except IsolationError as exc:
+            # レーンの鍵の 1 行は、その行だけ使えないと言って続ける（worker を丸ごと止めない・6.0.0 本番 11/28 23:42）。
+            # 資格のファイルの行は今までどおり止める（運営者の置いた資格が崩れたら気づかせる）。
+            if item[3].lane is None:
+                raise
+            print(f"lane_key_environment_refused: {item[3].workspace} {item[3].lane} {exc}",file=sys.stderr)
     # 招待リンク（設計 3.10.0）: 押された招待を拾い、認可の完了で口座を用意する。
     # 同じ常駐に載せる（Worker を定期に見ている process は 1 つにする）。
     from . import invites

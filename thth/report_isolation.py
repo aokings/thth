@@ -5,6 +5,7 @@ cross-root paths and symlinks; it cannot prevent changes after validation.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import json
 from pathlib import Path
@@ -45,7 +46,25 @@ def read_registry_ledger(path):
         os.close(directory)
 
 
-def validate_environment(root: str, allowed_accounts: Mapping, *, allow_unreadable=False, allow_empty=False) -> None:
+def validate_context(root: str, context) -> None:
+    """1 つの資格（ReportContext）を、その資格の括りの中で検める。
+
+    main の括りのレーンの鍵（コネクタ・`thth login --lane`）は、main の口座の秘密（env・token）が根の外
+    （`~/.config/thth/…`）にあってよい: main は秘密を括りの外に置いてよい決まり（ほかの括りは
+    `accounts.secret_path_problem` が括りの `secrets/` に縛る）。それ以外の資源の道は今までどおり根の下。
+    6.0.0 の本番（11/28 23:42〜）で、main のレーンの鍵 1 行が worker を丸ごと止めた直し。
+    """
+    workspace = getattr(context, "workspace", None)
+    lane = getattr(context, "lane", None)
+    outside_ok = lane is not None and workspace == accounts.MAIN_WS
+    scope = accounts.use_workspace(workspace) if workspace is not None else contextlib.nullcontext()
+    with scope:
+        validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin",
+                             allow_empty=True, secrets_outside_ok=outside_ok)
+
+
+def validate_environment(root: str, allowed_accounts: Mapping, *, allow_unreadable=False, allow_empty=False,
+                         secrets_outside_ok=False) -> None:
     """Validate dedicated root and configured scope without reading secrets.
 
     Root must be explicit, have no group/other permissions, and be owned by the running identity.
@@ -54,7 +73,8 @@ def validate_environment(root: str, allowed_accounts: Mapping, *, allow_unreadab
     Filesystem mutation races require host-enforced isolation, not this check.
     """
     try:
-        _validate(root, allowed_accounts, allow_unreadable=allow_unreadable, allow_empty=allow_empty)
+        _validate(root, allowed_accounts, allow_unreadable=allow_unreadable, allow_empty=allow_empty,
+                  secrets_outside_ok=secrets_outside_ok)
     except IsolationError:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError,
@@ -62,7 +82,7 @@ def validate_environment(root: str, allowed_accounts: Mapping, *, allow_unreadab
         raise IsolationError("invalid_report_environment") from None
 
 
-def _validate(root, allowed, *, allow_unreadable=False, allow_empty=False):
+def _validate(root, allowed, *, allow_unreadable=False, allow_empty=False, secrets_outside_ok=False):
     if not isinstance(root, str) or not os.path.isabs(root) or not isinstance(allowed, Mapping):
         raise IsolationError("invalid_report_environment")
     base = Path(root)
@@ -191,7 +211,7 @@ def _validate(root, allowed, *, allow_unreadable=False, allow_empty=False):
                     inside(os.path.join(repo, value))
                     scan(os.path.join(repo, value))
         for field in ("env", "token"):
-            if cfg.get(field):
+            if cfg.get(field) and not secrets_outside_ok:
                 inside(cfg[field])
         inside(accounts.state_dir_for(name))
         scan(accounts.state_dir_for(name))
