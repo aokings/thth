@@ -19,6 +19,16 @@ import pytest
 from tests.conftest import make_account_json
 from tests.test_ws_lane_login import LANE, OWNER, _key, world  # noqa: F401  （同じ 2 つの括りと持ち主）
 
+
+@pytest.fixture(autouse=True)
+def _environment_gate_off(monkeypatch):
+    """この世界は repo を根の外（tmp_path の直下）に置くので、置き場の検め（監査 6.0.1 の危ない 1・
+    `server_passthrough._environment_ok`）は外して、レーンの鍵の決まりだけを見る。検めの柵は
+    tests/test_v600_main_lane_key_worker.py と tests/test_v601_lane_key_remote_gate.py。"""
+    from thth import server_passthrough
+    monkeypatch.setattr(server_passthrough, "_environment_ok", lambda context: None)
+
+
 # main の版（origin/main・5.31.0）の `report_http.load_credentials` が受ける欄（写し）。
 MAIN_FIELDS = frozenset(("sha256", "expires_at", "revoked", "accounts", "scope", "writes", "actor"))
 MAIN_REQUIRED = frozenset(("sha256", "expires_at", "revoked", "accounts"))

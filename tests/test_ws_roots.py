@@ -40,6 +40,7 @@ COMMON_ALLOWED = {
     "report_service": "管理者の資格（private/）の根の照合",
     "server_ads": "出力から隠す道（広いほうの根）",
     "server_files": "サーバの置き場の外へ出ない検査（括りの根は共通の根の中）",
+    "server_passthrough": "レーンの鍵の置き場の検め（validate_context が資格の括りに入って照らす・監査 6.0.1）",
     "webhook": "state/_webhook（Meta の Webhook はアプリに 1 つ）",
     "worker_version": "worker の控え（版の印）",
 }
