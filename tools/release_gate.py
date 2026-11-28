@@ -50,6 +50,9 @@ DANGER_AREAS: dict[str, tuple[str, ...]] = {
     # 監査が要らないと判断されたため）。
     "mcp": ("mcp/server.py",),
     "remote": ("thth/remote.py",),
+    # 置き場の検めとレーンの鍵の通り道（監査 6.0.1 の軽い 5: 6.0.1 が検めを緩めたのに表に無く、監査なしで関門を通った）。
+    "isolation": ("thth/report_isolation.py", "thth/worker.py", "thth/report_http.py", "thth/lane_keys.py",
+                  "thth/server_passthrough.py", "thth/api_requests.py"),
     # Meta に書く口と、利用者の鍵を一時的に持つ認可（11/09 の監査 5.14.0 で足した）。
     # meta_write: Meta への書き込みの共通部・出来事の送信・ブランドの承認・商品タグ
     "meta_write": ("thth/meta_write.py", "thth/meta_events.py", "thth/meta_brand.py", "thth/meta_shop.py",

@@ -24,7 +24,7 @@ DRAFT_ID = re.compile(r'[0-9a-f]{64}\Z')
 SAFE_ERRORS = frozenset(('invalid_request','unsupported_operation','invalid_scope','invalid_options','scope_unavailable',
     'writes_not_allowed','invalid_draft','draft_changed','draft_not_editable','managed_repo_required','production_disabled',
     'credential_changed','draft_commit_unconfirmed','draft_not_verified','account_stopped','account_leaving',
-    'credential_unavailable','write_unavailable',
+    'credential_unavailable','write_unavailable','lane_key_environment_refused',
     # 括りの段 3: 括りの中に通す道（`server_passthrough.ALL` に無い命令・旗／鍵の口座の repo に無い原稿）。
     'pass_unsupported','pass_target_invalid'))
 from .lint import REASONS as LINT_REASONS

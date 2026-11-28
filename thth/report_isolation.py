@@ -57,10 +57,16 @@ def validate_context(root: str, context) -> None:
     workspace = getattr(context, "workspace", None)
     lane = getattr(context, "lane", None)
     outside_ok = lane is not None and workspace == accounts.MAIN_WS
-    scope = accounts.use_workspace(workspace) if workspace is not None else contextlib.nullcontext()
-    with scope:
-        validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin",
-                             allow_empty=True, secrets_outside_ok=outside_ok)
+    try:
+        scope = accounts.use_workspace(workspace) if workspace is not None else contextlib.nullcontext()
+        with scope:
+            validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin",
+                                 allow_empty=True, secrets_outside_ok=outside_ok)
+    except IsolationError:
+        raise
+    except (accounts.AccountError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        # 括りに入る所（`use_workspace` の WorkspaceError など）も検めの内（監査 6.0.1 の軽い 3: traceback で落ちない）。
+        raise IsolationError("invalid_report_environment") from None
 
 
 def validate_environment(root: str, allowed_accounts: Mapping, *, allow_unreadable=False, allow_empty=False,
@@ -176,7 +182,8 @@ def _validate(root, allowed, *, allow_unreadable=False, allow_empty=False, secre
         except accounts.AccountError:
             raise IsolationError(accounts.AMBIGUOUS) from None
         if kind == accounts.ADACCOUNT_KIND:
-            _validate_adaccount(name, project, ad_dir, scan, inside, allow_unreadable=allow_unreadable)
+            _validate_adaccount(name, project, ad_dir, scan, inside, allow_unreadable=allow_unreadable,
+                                secrets_outside_ok=secrets_outside_ok)
             continue
         # Even a corrupt ledger has a report-readable state subtree.
         inside(accounts.state_dir_for(name))
@@ -220,7 +227,7 @@ def _validate(root, allowed, *, allow_unreadable=False, allow_empty=False, secre
             scan(path)
 
 
-def _validate_adaccount(name, project, ad_dir, scan, inside, *, allow_unreadable=False):
+def _validate_adaccount(name, project, ad_dir, scan, inside, *, allow_unreadable=False, secrets_outside_ok=False):
     """広告の口座の 1 行（`adaccounts/<名前>.json`）。口座の行と同じ門: 置き場・台帳の形・project・資源が root の下。"""
     from .ads import ledger as ads_ledger
     if Path(ads_ledger.adaccounts_dir()).resolve() != ad_dir:
@@ -238,7 +245,9 @@ def _validate_adaccount(name, project, ad_dir, scan, inside, *, allow_unreadable
         cfg = ads_ledger.load(name)
     if cfg.get("adaccount") != name or registry_project(cfg) != project:
         raise IsolationError("account_scope_mismatch")
-    if cfg.get("token"):
+    # main のレーンの鍵なら、広告の鍵（`thth ads add` の既定 `~/.config/thth/<名前>.token`）も根の外でよい
+    # （口座の env・token と同じ決め・監査 6.0.1 の危ない 2）。置き場・状態の置き場・project の検めはそのまま。
+    if cfg.get("token") and not secrets_outside_ok:
         inside(cfg["token"])
 
 

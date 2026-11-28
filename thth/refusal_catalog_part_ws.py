@@ -33,6 +33,13 @@ ENTRIES = {
         "command": None,
         "better": "表に無い命令や目印を付ける旗が要るときは、括りの窓口のレーンか管理者に頼むと、記録に誰が打ったかが残ります。",
         "doors": ("remote",), "since": _SINCE},
+    "lane_key_environment_refused": {
+        "kind": "refusal",
+        "why": "このレーンの鍵が届く口座のどれかで、VM の置き場の検めが通りませんでした（秘密でない資源の道が根の外にある・symlink など）。何も読まず、何も書いていません。",
+        "fix": "運営者に、VM の worker の記録（`journalctl -u thth-worker` の `lane_key_environment_refused`）に出た口座の台帳の道を直してもらい、少し置いて同じ頼みを打ち直してください。",
+        "command": None,
+        "better": "運営者が直すまでの間も、ほかの括りの鍵・資格のファイルの鍵はそのまま動きます。口座の repo と置き場を根の下にそろえておくと、鍵を足しても止まりません。",
+        "doors": ("remote",), "since": "6.0.1"},
     "pass_target_invalid": {
         "kind": "refusal",
         "why": "その口座か原稿は、この鍵で書ける所にありません（鍵の口座でない・括りの外・口座の repo に無いパス）。何も書いていません。",

@@ -17,6 +17,15 @@ from thth.report_service import ReportContext, ReportServiceError
 from tests.test_ws_isolation import two_workspaces  # noqa: F401  （同じ 2 つの括り）
 
 
+@pytest.fixture(autouse=True)
+def _environment_gate_off(monkeypatch):
+    """この世界は repo を根の外（tmp_path の直下）に置くので、置き場の検め（監査 6.0.1 の危ない 1・
+    `server_passthrough._environment_ok`）は外して、通り道の決まりだけを見る。検めの柵は
+    tests/test_v600_main_lane_key_worker.py と tests/test_v601_lane_key_remote_gate.py。"""
+    from thth import server_passthrough
+    monkeypatch.setattr(server_passthrough, "_environment_ok", lambda context: None)
+
+
 def test_every_pass_command_is_a_workspace_command():
     for name in sp.PASS:
         assert command_scope.scope_of(name) == command_scope.WS, name

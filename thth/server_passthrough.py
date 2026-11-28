@@ -249,12 +249,30 @@ def resolve_targets(context, opts, names) -> list[str]:
     return out
 
 
+def _environment_ok(context) -> None:
+    """レーンの鍵の頼みを行う前に、その鍵の置き場を検める（落ちたら `lane_key_environment_refused`）。
+
+    worker の一巡の頭の検めは、落ちても「その行だけ使えない」と知らせて続ける（6.0.1）。遠くの道
+    （api_requests → server_writes.serve → ここ）には別の門が無かったので、ここで同じ検めを通す（監査 6.0.1 の危ない 1）。
+    """
+    from . import accounts
+    from .report_isolation import IsolationError, validate_context
+    from .report_service import ReportServiceError
+    try:
+        validate_context(accounts.common_root(), context)
+    except IsolationError:
+        raise ReportServiceError("lane_key_environment_refused") from None
+    except Exception:
+        raise ReportServiceError("lane_key_environment_refused") from None
+
+
 def execute(context, request) -> dict:
     """`{"operation": "ws_command", "account": …, "argv": [...]}` を括りの中で打つ。"""
     from .report_service import ReportServiceError
     if getattr(context, "workspace", None) is None or getattr(context, "lane", None) is None:
         # 括りとレーンの無い鍵（口座の鍵）は入れない。無い口と同じに断る。
         raise ReportServiceError("unsupported_operation")
+    _environment_ok(context)
     if type(request) is not dict or set(request) - {"operation", "account", "argv"}:
         raise ReportServiceError("invalid_request")
     try:
@@ -297,6 +315,7 @@ def lane_status(context, request) -> dict:
     from .report_service import ReportServiceError
     if getattr(context, "workspace", None) is None or getattr(context, "lane", None) is None:
         raise ReportServiceError("unsupported_operation")
+    _environment_ok(context)
     if type(request) is not dict or set(request) - {"operation", "account"}:
         raise ReportServiceError("invalid_request")
     return {"workspace": context.workspace, "lane": context.lane, "owner": context.actor,
