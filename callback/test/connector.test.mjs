@@ -16,7 +16,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Miniflare,Log,LogLevel,convertV4MiniflareOptions} from 'miniflare';
-import {canonical} from '../src/person.js';
+import {canonical,PAGE_STYLE} from '../src/person.js';
 import TABLE from '../src/mcp-tools.js';
 const TOOLS=TABLE.tools;
 // buildArgv は cloudflare: を読む mcp.js の中にあるので、器の /__argv を通して呼ぶ。
@@ -194,6 +194,30 @@ test('fence 4: PKCE is required and S256 only; unregistered return addresses and
   assert.ok(revokes.length>=1,'the forfeited keys are revoked on the VM too');
 });
 
+// 同意の頁の柵（11/29）: 頁は script を許さない（CSP に script-src が無い）ので、「読むだけにする」の印で範囲の文が替わるのは CSS の :has() だけ。
+// 印の箱は持ち主の頁の radio と同じ label.pick の型で並ぶ（一般の input の width:100%・display:block を受けない）。
+test('consent page: the read-only box swaps the scope text by CSS, and the box sits beside its words',async()=>{
+  const {challenge}=pkce();
+  const shown=await keep(await mf.dispatchFetch(authorizeUrl(baseParams(challenge)),{headers:{'cf-connecting-ip':ip()}}));
+  assert.equal(shown.status,200);
+  const html=await shown.text();
+  assert.doesNotMatch(shown.headers.get('content-security-policy'),/script-src/);assert.doesNotMatch(html,/<script/i);
+  assert.match(html,/<label class="pick"><input type="checkbox" name="readonly" value="1">/);
+  assert.match(html,/<span class="scope-write">.*読む・書く.*Read and write.*<\/span><span class="scope-read">.*読むだけ.*Read only.*<\/span>/s);
+  const style=html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.ok(style.includes('.scope-read{display:none}'),'read-only text hidden until the box is ticked');
+  assert.ok(style.includes('body:has(input[name=readonly]:checked) .scope-write{display:none}'),'write text hidden when ticked');
+  assert.ok(style.includes('body:has(input[name=readonly]:checked) .scope-read{display:revert}'),'read-only text shown when ticked');
+  // 幅いっぱいの input の型が checkbox に当たらない（当たると箱が 1 行を占め、文が下にずれる）。
+  for(const rule of PAGE_STYLE.match(/[^{}]+\{[^}]*width:100%[^}]*\}/g)){
+    for(const selector of rule.slice(0,rule.indexOf('{')).split(','))
+      if(/^\s*input\b/.test(selector))assert.match(selector,/:not\(\[type=checkbox\]\)/,'full-width input rule reaches the checkbox: '+selector.trim());
+  }
+  // 読むだけの頼みでは印も入れ替えも無く、読むだけの文だけ。
+  const ro=await keep(await mf.dispatchFetch(authorizeUrl(baseParams(pkce().challenge,{scope:'read'})),{headers:{'cf-connecting-ip':ip()}}));
+  const roHtml=(await ro.text()).split('<main>')[1];
+  assert.equal(ro.status,200);assert.doesNotMatch(roHtml,/name="readonly"|scope-write|scope-read/);assert.match(roHtml,/読むだけ/);
+});
 test('the owner allows; the key binds after the VM sync; a read tool goes through the passthrough; key_pending before',async()=>{
   const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
   const tokens=await connect(p);

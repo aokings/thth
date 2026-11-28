@@ -134,9 +134,11 @@ function consentPage(a,client,lane,status=200,note=''){
   const host=(()=>{try{return new URL(a.redirect_uri).host;}catch{return a.redirect_uri;}})();
   const back=(()=>{try{const o=new URL(a.redirect_uri).origin;return /^https?:\/\//.test(o)?o:null;}catch{return null;}})();
   const write=a.scope.includes('write');
+  // 書く範囲の頼みでは両方の文を置き、「読むだけにする」の印で CSS（PAGE_STYLE の .scope-*）が入れ替える（CSP が script を許さない）。
+  const readText=t('<strong>読むだけ</strong>: 括りの一枚・毎朝の一枚などを読めます。書く道具は使えません。','<strong>Read only</strong>: read the workspace board, morning summary and similar. No write tools.');
   const reach=write
-    ?t('<strong>読む・書く</strong>: 括りの一枚・毎朝の一枚などを読み、原稿の承認・承認の取り消し・閉じる（どれも 2 段で、1 段目の中身をあなたに見せてから）を行えます。','<strong>Read and write</strong>: read the workspace board, morning summary and similar, and approve, unapprove or withdraw drafts (each in two steps, showing you the first step before acting).')
-    :t('<strong>読むだけ</strong>: 括りの一枚・毎朝の一枚などを読めます。書く道具は使えません。','<strong>Read only</strong>: read the workspace board, morning summary and similar. No write tools.');
+    ?'<span class="scope-write">'+t('<strong>読む・書く</strong>: 括りの一枚・毎朝の一枚などを読み、原稿の承認・承認の取り消し・閉じる（どれも 2 段で、1 段目の中身をあなたに見せてから）を行えます。','<strong>Read and write</strong>: read the workspace board, morning summary and similar, and approve, unapprove or withdraw drafts (each in two steps, showing you the first step before acting).')+'</span><span class="scope-read">'+readText+'</span>'
+    :readText;
   return page(status,`<h1>${t('AI のコネクタに許す','Allow an AI connector')}</h1>${note}
 <p>${t(`<strong>${escape(client.name)}</strong> が、あなたの括りの THTH の道具を使おうとしています。自分の AI から始めたのでなければ、このページを閉じてください。`,`<strong>${escape(client.name)}</strong> asks to use THTH tools in your workspace. If you did not start this from your own AI, close this page.`)}</p>
 <dl class="facts"><dt>${t('戻り先','Returns to')}</dt><dd>${escape(host)}</dd><dt>${t('レーン','Lane')}</dt><dd>${escape(lane)}</dd><dt>${t('範囲','Scope')}</dt><dd>${reach}</dd></dl>

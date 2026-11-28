@@ -108,12 +108,13 @@ pre,.secret,.code{display:block;margin:.8rem 0;padding:.9rem 1rem;border:1px sol
 .secret{user-select:all;font-size:16px;letter-spacing:.02em}.code{user-select:all}
 strong.once{color:var(--warn)}
 form{margin:1.2rem 0}label{display:block;margin:1rem 0;font-size:15px;font-weight:600}
-input:not([type=hidden]):not([type=radio]),select{display:block;width:100%;margin-top:.35rem;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:16px;font-weight:400}
+input:not([type=hidden]):not([type=radio]):not([type=checkbox]),select{display:block;width:100%;margin-top:.35rem;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:16px;font-weight:400}
 input[readonly]{background:var(--bg)}
 input:not([type=radio]):focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 button,a.go{display:inline-flex;align-items:center;justify-content:center;min-height:48px;margin:.4rem 0;padding:.65rem 1.4rem;border:1px solid var(--accent);border-radius:12px;background:var(--accent);color:var(--accent-ink);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 button:hover,a.go:hover{filter:brightness(1.1)}button:focus-visible,a.go:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-fieldset{margin:1rem 0;padding:.4rem 1rem .6rem;border:1px solid var(--line);border-radius:10px}legend{padding:0 .3rem;font-size:15px;font-weight:600}label.pick{display:flex;gap:.6rem;align-items:center;margin:.3rem 0;font-weight:400;min-height:2.25rem}label.pick input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}
+fieldset{margin:1rem 0;padding:.4rem 1rem .6rem;border:1px solid var(--line);border-radius:10px}legend{padding:0 .3rem;font-size:15px;font-weight:600}label.pick{display:flex;gap:.6rem;align-items:center;margin:.3rem 0;font-weight:400;min-height:2.25rem}label.pick input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}label.pick input[type=checkbox]{flex:none;margin:0}
+.scope-read{display:none}body:has(input[name=readonly]:checked) .scope-write{display:none}body:has(input[name=readonly]:checked) .scope-read{display:revert}
 button.quiet{background:transparent;color:var(--ink);border-color:var(--line)}
 section{margin:2rem 0 0;padding-top:1.5rem;border-top:1px solid var(--line)}
 figure{margin:1rem 0}img{max-width:100%;height:auto;border-radius:8px}
