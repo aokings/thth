@@ -301,9 +301,15 @@ def execute(context, request) -> dict:
                               cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     except subprocess.TimeoutExpired:
         raise ReportServiceError("upstream_unavailable") from None
+    stdout = proc.stdout
+    if argv[0] == "board" and "--json" in argv and (context.lane.startswith(CONNECTOR_LANE) or len(stdout) > OUT_MAX):
+        # board はコネクタ（画面と AI）には小さな形で返す。CLI のレーンでも上限を超えるなら同じ形にして、
+        # 切れて JSON でなくなるのを防ぐ（受け入れ 6.0.1 の気づき 1・`thth/remote_board.py`）。
+        from . import remote_board
+        stdout = remote_board.compact_text(stdout) or stdout
     # 答えに括りの名を付ける（括りの段 2）: CLI は鍵のファイルの控えと照らし、違えば `workspace_mismatch`。
-    return {"command": argv[0], "rc": proc.returncode, "stdout": proc.stdout[:OUT_MAX],
-            "stderr": proc.stderr[:OUT_MAX // 6], "truncated": len(proc.stdout) > OUT_MAX,
+    return {"command": argv[0], "rc": proc.returncode, "stdout": stdout[:OUT_MAX],
+            "stderr": proc.stderr[:OUT_MAX // 6], "truncated": len(stdout) > OUT_MAX,
             "workspace": context.workspace}
 
 
