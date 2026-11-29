@@ -694,6 +694,29 @@ def _tables(person, credentials_path):
             api_requests.workspace_key_table(person, credentials_path))
 
 
+def _handed(rows, value, level):
+    """Worker が受け取った結果だけ（届いた印を付けてよい物）。
+
+    Worker は口座や括りの束が一時に使えないと、その束の結果を受け取らずに 200 を返す。そのとき
+    `exchange_failed: {accounts, workspaces}` で名前を返すので、その行は印を付けずに残し、次の sync で送り直す
+    （監査 6.0.3 の範囲の外の気づき 3・前は 200 なら全部に印を付け、その束の答えが消えた）。古い Worker は
+    その欄を返さないので、今までどおり全部に印を付ける。
+    """
+    failed = value.get("exchange_failed") if isinstance(value, dict) else None
+    failed = failed if isinstance(failed, dict) else {}
+    accounts_failed = {a for a in failed.get("accounts") or () if isinstance(a, str)}
+    workspaces_failed = {w for w in failed.get("workspaces") or () if isinstance(w, str)}
+    out = []
+    for row in rows:
+        if "workspace" in row:
+            if level != FULL or row["workspace"] in workspaces_failed:
+                continue
+        elif row.get("account") in accounts_failed:
+            continue
+        out.append(row)
+    return out
+
+
 def _sync(person, names, credentials_path):
     """要約を押し上げ、/activity の操作と /api/v1 の依頼を行い、結果を押し上げる。
 
@@ -712,7 +735,7 @@ def _sync(person, names, credentials_path):
     value, level = _push(person, names, credentials_path, [], tables, leftovers, level)
     received = time.monotonic()   # 依頼を受けた時刻（下の STALE_AFTER_SECONDS の起点）
     if level > PLAIN:
-        api_requests.delivered([row for row in leftovers if level == FULL or "workspace" not in row])
+        api_requests.delivered(_handed(leftovers, value, level))
     actions = value.get("actions") if isinstance(value, dict) else None
     if not isinstance(actions, list):
         raise relay.RelayError("relay_invalid")
@@ -740,9 +763,10 @@ def _sync(person, names, credentials_path):
         if results and level > PLAIN:
             tables = _tables(person, credentials_path)
             early = api_requests.batch(results)
-            _, level = _push(person, names, credentials_path, [], tables if level > PLAIN else None, early, level)
+            pushed, level = _push(person, names, credentials_path, [], tables if level > PLAIN else None, early,
+                                  level)
             if level > PLAIN:
-                api_requests.delivered([row for row in early if level == FULL or "workspace" not in row])
+                api_requests.delivered(_handed(early, pushed, level))
             results = results[len(early):]
         if time.monotonic() - received >= STALE_AFTER_SECONDS:
             continue
@@ -753,10 +777,13 @@ def _sync(person, names, credentials_path):
         tables = _tables(person, credentials_path)
     sent = api_requests.batch(results)
     if (completed and not completed_sent) or sent:
-        _, level = _push(person, names, credentials_path, [] if completed_sent else completed,
-                         tables if level > PLAIN else None, sent, level)
+        pushed, level = _push(person, names, credentials_path, [] if completed_sent else completed,
+                              tables if level > PLAIN else None, sent, level)
         if level > PLAIN:
-            api_requests.delivered([row for row in sent if level == FULL or "workspace" not in row])
+            handed = _handed(sent, pushed, level)
+            api_requests.delivered(handed)
+            if len(handed) < len(sent):
+                return completed, True   # 受け取られなかった束がある: 次の巡を早くして送り直す
     return completed, bool(requests) or len(sent) < len(results)
 
 

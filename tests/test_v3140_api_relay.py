@@ -368,3 +368,28 @@ def test_操作の結果は依頼の前に上げ_二度は載せない(env, work
     assert completed == [{"id": "op-1", "outcome": "done"}]
     assert seen == [1, 1]                                      # 依頼を行う前に届いている
     assert worker.completed == [{"id": "op-1", "outcome": "done"}]   # 二度は載せない
+
+
+def test_束が使えず受け取られなかった答えは印を付けず次のsyncで送り直す(env, worker, monkeypatch):
+    """監査 6.0.3 の範囲の外の気づき 3: Worker は口座の束が例外で使えないと、その束の結果を受け取らずに 200 を
+    返す。前は VM が 200 なら全部に届いた印を付け、その答えが消えた。`exchange_failed` の名の行は残して送り直す。"""
+    rid = worker.ask("draft_list", key_of(env))
+    real = worker.__call__
+    state = {"down": True}
+
+    def flaky(kind, subject, operation, body):
+        if state["down"] and body.get("results"):
+            worker.bodies.append((subject, json.loads(json.dumps(body))))
+            return {"status": "synced", "actions": [], "requests": [], "exchange_failed": {"accounts": ["alpha"]}}
+        return real(kind, subject, operation, body)
+
+    monkeypatch.setattr(relay, "signed_request", flaky)
+    completed, pending = sync(env)
+    assert pending is True                                   # 次の巡を早くして送り直す
+    assert rid not in worker.results
+    state["down"] = False
+    sync(env)
+    assert worker.result(rid) == {"account": "alpha", "drafts": []}
+    assert len(worker.results[rid]) == 1
+    sync(env)
+    assert len(worker.results[rid]) == 1                     # 届いたあとは二度送らない
