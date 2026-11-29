@@ -172,7 +172,9 @@ def test_a_failing_lane_key_is_said_once_and_shown_on_the_board(main_world, monk
     err = capsys.readouterr().err
     assert err.count("lane_key_environment_refused") == 1, err
     board = json.loads(_remote_board_text(path))
-    assert board["app"]["lane_key_refusals"] == [{"workspace": "main", "lane": LANE, "reason": "resource_outside_root"}]
+    assert [{k: r[k] for k in ("workspace", "lane", "reason")} for r in board["app"]["lane_key_refusals"]] == [
+        {"workspace": "main", "lane": LANE, "reason": "resource_outside_root"}]
+    assert all(r["at"] for r in board["app"]["lane_key_refusals"])
     assert cli.main(["board"]) == 0
     assert f"レーンの鍵が使えません**: 括り main・レーン {LANE}" in capsys.readouterr().out
     # 直すと 1 行で戻り、board から消える。

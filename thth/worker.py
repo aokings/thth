@@ -62,6 +62,7 @@ def expire_leftover_jobs():
 
 
 _LAST_REFUSED={}   # 資格のファイルの道 → 前の一巡で落ちていた行（括り・レーン → 行）
+_LAST_SAID={}      # 資格のファイルの道 → journal に最後に言った行（記録が書けずに書き直すときに言い直さない）
 
 
 def _note_lane_refusals(credentials_path,refused):
@@ -73,17 +74,23 @@ def _note_lane_refusals(credentials_path,refused):
     import sys
     from . import worker_version
     now={(r['workspace'],r['lane']):r for r in refused}
-    last=_LAST_REFUSED.get(str(credentials_path))
+    slot=str(credentials_path)
+    last=_LAST_REFUSED.get(slot)
+    said=_LAST_SAID.get(slot)
     if last is not None and {k:v['reason'] for k,v in now.items()}=={k:v['reason'] for k,v in last.items()}:
         return
-    for key,row in now.items():
-        if last is None or key not in last or last[key]['reason']!=row['reason']:
-            print(f"lane_key_environment_refused: {row['workspace']} {row['lane']} {row['reason']}",file=sys.stderr)
-    for key in (last or {}):
-        if key not in now:
-            print(f"lane_key_environment_ok: {key[0]} {key[1]}",file=sys.stderr)
-    worker_version.record_lane_refusals(refused)
-    _LAST_REFUSED[str(credentials_path)]=now
+    # journal の 1 行は、言ったものから変わったときだけ（書けずに次の一巡で書き直すときに、同じ行を言い直さない）。
+    if said is None or {k:v['reason'] for k,v in now.items()}!={k:v['reason'] for k,v in said.items()}:
+        for key,row in now.items():
+            if said is None or key not in said or said[key]['reason']!=row['reason']:
+                print(f"lane_key_environment_refused: {row['workspace']} {row['lane']} {row['reason']}",file=sys.stderr)
+        for key in (said or {}):
+            if key not in now:
+                print(f"lane_key_environment_ok: {key[0]} {key[1]}",file=sys.stderr)
+        _LAST_SAID[slot]=now
+    # board が読む記録は、書けたときだけ「済んだ」とする。書けなければ次の一巡で書き直す（監査 6.0.2 の軽い 3）。
+    if worker_version.record_lane_refusals(refused):
+        _LAST_REFUSED[slot]=now
 
 
 def run_once(credentials_path):

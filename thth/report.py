@@ -884,7 +884,10 @@ def board_summary(now=None) -> dict:
     # 検めに落ちているレーンの鍵（worker が残す・監査 6.0.1 の軽い 1）。記録が無ければ None。
     try:
         from . import worker_version
-        app["lane_key_refusals"] = worker_version.lane_refusals()
+        # 括りを名指しして読む board（レーンの鍵の通り道は THTH_WS を付ける）は、その括りの行だけ。
+        # 名指しの無い board（VM の上の管理者）は全部の括りの行（監査 6.0.2 の危ない 1）。
+        named = accounts_mod._WS_CTX.get() or os.environ.get(accounts_mod.WS_ENV)
+        app["lane_key_refusals"] = worker_version.lane_refusals(accounts_mod.current_workspace() if named else None)
     except Exception:
         app["lane_key_refusals"] = None
     # **走っているものの一覧**（`--json` の読み手用）。アカウントの実行ロックを

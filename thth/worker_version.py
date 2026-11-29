@@ -130,8 +130,14 @@ def record_lane_refusals(rows: list) -> bool:
         return False
 
 
-def lane_refusals() -> list | None:
-    """board 用: 最後に worker が残した、検めに落ちているレーンの鍵の行。記録が無い・読めなければ None。"""
+def lane_refusals(workspace: str | None = None) -> list | None:
+    """board 用: 最後に worker が残した、検めに落ちているレーンの鍵の行。記録が無い・読めなければ None。
+
+    記録は共通の根に 1 つで、全部の括りの行が入る。`workspace` を渡すとその括りの行だけ返す
+    （括りの鍵で読む board にほかの括りの名とレーンの名を見せない・監査 6.0.2 の危ない 1）。
+    各行の `at` は worker が記録を書いた時刻。worker が止まっている間は古いままなので、読み手が時刻で判じる
+    （監査 6.0.2 の軽い 3）。
+    """
     try:
         with open(record_path(LANE_REFUSALS_NAME), encoding="utf-8") as stream:
             row = json.load(stream)
@@ -140,14 +146,19 @@ def lane_refusals() -> list | None:
     rows = row.get("refused") if isinstance(row, dict) else None
     if not isinstance(rows, list):
         return None
-    return [{k: str(r.get(k)) for k in ("workspace", "lane", "reason")} for r in rows if isinstance(r, dict)]
+    at = row.get("at") if isinstance(row.get("at"), str) else None
+    out = [{**{k: str(r.get(k)) for k in ("workspace", "lane", "reason")}, "at": at} for r in rows if isinstance(r, dict)]
+    if workspace is not None:
+        out = [r for r in out if r["workspace"] == workspace]
+    return out
 
 
 def lane_refusal_lines(rows) -> list:
     """`thth board` の人向けの行。落ちている行が無ければ何も言わない。"""
     if not rows:
         return []
-    return [f"  **レーンの鍵が使えません**: 括り {r['workspace']}・レーン {r['lane']}（{r['reason']}）"
+    return [f"  **レーンの鍵が使えません**: 括り {r['workspace']}・レーン {r['lane']}（{r['reason']}"
+            f"{'・' + r['at'] + ' の記録' if r.get('at') else ''}）"
             f"——その口座の台帳の道を直すと、worker が次の一巡で戻します" for r in rows]
 
 
