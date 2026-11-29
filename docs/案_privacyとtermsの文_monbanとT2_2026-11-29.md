@@ -16,7 +16,7 @@
 
 案（日本語）:
 
-> コネクタの道具には、SNS の token やパスワードのような秘密を入れる欄がありません。THTH が monban を通して秘密を求めるときは、秘密を monban.me の頁で入力します。頁は値をブラウザの中で持ち主の家（monban を通して受け取るサーバー）の鍵で暗号にしてから送るので、会話と THTH の記録には値が載らない作りです。値は持ち主の家で復号し、THTH の受け口（`thth secret accept`）が確かめてから置きます。monban.me には、求めの種類・アカウントの名前・状態（待っている・置いた・断った）を 24 時間、暗号にした値を受け渡しのため最長 5 分だけ置きます。
+> コネクタの道具には、SNS の token やパスワードのような秘密を入れる欄がありません。THTH が monban を通して秘密を求めるときは、秘密を monban.me の頁で入力します。頁は値をブラウザの中で持ち主の家（monban を通して受け取るサーバー）の公開鍵で暗号にしてから送ります。monban.me は復号の鍵を持たないので、会話と THTH の記録には値が載らない作りです。値は持ち主の家で復号し、THTH の受け口（`thth secret accept`）に渡します。受け口は、種類によっては形だけを検めて置きます。monban.me には、求めの種類・アカウントとオーナーの名前・状態などを、求めが終わってから 24 時間置きます。暗号にした値は、家に渡すまで（最長 5 分）置きます。monban は接続元の IP アドレスを残しません。
 
 今の文（英語）:
 
@@ -24,11 +24,14 @@
 
 案（英語）:
 
-> The connector's tools have no field for secrets such as platform tokens or passwords. When THTH asks for a secret through monban, the secret is entered on a page on monban.me. The page encrypts the value in the browser with the key of the owner's house (the server that receives it through monban) before sending it, so the value is not carried in the conversation or in THTH's records. The value is decrypted at the owner's house and placed after THTH's receiver (`thth secret accept`) checks it. monban.me keeps the kind of request, the account name and the state (waiting, placed or refused) for 24 hours, and the encrypted value for at most 5 minutes while it is handed over.
+> The connector's tools have no field for secrets such as platform tokens or passwords. When THTH asks for a secret through monban, the secret is entered on a page on monban.me. The page encrypts the value in the browser with the public key of the owner's house (the server that receives it through monban) before sending it. monban.me does not hold the key to decrypt it, so the value is not carried in the conversation or in THTH's records. The value is decrypted at the owner's house and handed to THTH's receiver (`thth secret accept`), which, for some kinds, checks only its form before placing it. monban.me keeps the kind of request, the account and owner names, the state and similar details for 24 hours after the request ends, and the encrypted value until it is handed to the house (at most 5 minutes). monban does not keep the connecting IP address.
 
-確かめが要る所（直す前に monban の担当へ聞く）:
-- 「ブラウザの中で家の鍵で暗号にする」が、monban の設計案 §4・§10.4 の作りと合っているか。
-- 24 時間と 5 分の数字が今の設計のままか。
+monban の担当が作り（monban main 8cf13ca）と照らした（11/29 #10495）:
+- 暗号にするのは家の公開鍵で、monban.me は復号の鍵を持たない（合っている）。
+- 24 時間は求めが終わってから数える。暗号文は、家が受け取った時・取り消した時・5 分の期限のどれか早い時に消える。
+- 残る物はほかに、家の名前・欄の名前・答えの符丁の一覧・時刻・封の指紋（暗号文の SHA-256・値は戻せない）がある。そのため「など」と書いた。
+- 「受け口が確かめてから置く」は、形しか検めない 3 種では言い過ぎ。そのため「受け口に渡す・種類によっては形だけ」にした。
+- IP は Cloudflare の回数の上限が数えるだけで、monban は残さない。Cloudflare 自身の扱いは Cloudflare の文による。
 
 ## 2. privacy「レーンの鍵」の段落（1 文を足す）
 
