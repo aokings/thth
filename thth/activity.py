@@ -506,6 +506,9 @@ def issue_lane_key(credentials_path, person, workspace, lane, sha256, writes=Tru
             or not LANE.fullmatch(lane) or type(writes) is not bool \
             or not (medium is None or isinstance(medium, str) and MEDIUM_RE.fullmatch(medium)):
         raise ValueError("invalid_action")
+    if medium is not None and lane.startswith("connector-"):
+        # コネクタの同意の頁の鍵には媒体を付けない（部品の通り道に入れない・監査 T1 の 1）。
+        raise ValueError("invalid_action")
     chosen = choose_workspace(person, workspace)
     if medium is not None and _workspaces_map().workspace_of(medium) != chosen:
         raise ValueError("medium_not_in_workspace")

@@ -230,15 +230,22 @@ ENTRIES = {
     "part_medium_unbound": {
         "kind": "refusal",
         "why": "このレーンの鍵には媒体の控えがありません（媒体を付けずに出した鍵・6.0.3 より前の鍵・AI のコネクタの鍵）。部品の通り道は、どの媒体として hub に書くかを鍵から決めるので、控えの無い鍵では開きません。何も打っていません。",
-        "fix": "媒体を付けて鍵を出し直してください。THTH の命令（board など）は今の鍵のまま通ります。",
+        "fix": "媒体を付けて鍵を出し直してください。THTH の命令（board など）は今の鍵のまま通ります。AI のコネクタの鍵はこの道に入れないので、hub を打つのは手元の CLI のレーンの鍵で行ってください。",
         "command": "thth login --lane <レーン> --medium <媒体>",
         "better": "媒体の名は hub の名簿の project と同じ名にすると、hub の 1 行がそのレーンの媒体に正しく並びます。",
         "doors": ("cli", "remote"), "since": "6.0.3"},
     "part_needs_lane": {
         "kind": "refusal",
-        "why": "`thth hub …` は、レーンの鍵で VM の hub を打つ道です。レーンの名指しが無いので、どの鍵（どの括り・媒体）で打つかが決まりません。何も打っていません。",
+        "why": "`thth hub …`・`thth h2d …` は、レーンの鍵で VM の部品を打つ道です。レーンの名指しが無いので、どの鍵（どの括り・媒体）で打つかが決まりません。何も打っていません。",
         "fix": "レーンを名指しして打ち直してください。",
         "command": "thth --lane <レーン> hub status post --state working --doing \"…\"",
         "better": "レーンの入口の文書に `thth --lane <レーン>` の 1 行を書いておくと、毎回の名指しを取り違えません。",
         "doors": ("cli",), "since": "6.0.3"},
+    "part_unavailable": {
+        "kind": "refusal",
+        "why": "VM の hub が答えませんでした（入口が見つからない・120 秒で切れた）。書く命令（`status post` など）は、入ったかどうかが分かりません。",
+        "fix": "少し置いて、`thth --lane <レーン> hub status list` で入ったかを見てから、入っていなければ打ち直してください。",
+        "command": "thth --lane <レーン> hub status list",
+        "better": "続くときは運営者に知らせると、VM の hub の置き場と常駐を確かめてもらえます。THTH の命令（board など）はその間も通ります。",
+        "doors": ("cli", "remote"), "since": "6.0.3"},
 }

@@ -31,10 +31,11 @@ CARRY_MAX = 1024
 OUT_MAX = 60000
 TIMEOUT = 120
 REQUEST_KEYS = frozenset({"operation", "account", "part", "argv", "carry"})
-# 頼みや常駐の環境から、部品へそのまま渡さない名前（印・控え・別の置き場を指す物）。頭が合えば落とす。
-SCRUB = ("THTH_WS", "THTH_MEDIUM", "THTH_LANE", "THTH_KEY_ID", "THTH_ACTOR", "THTH_ACCOUNTS_DIR",
-         "THTH_REMOTE_CONFIG", "H2D_ACTOR", "H2D_MCP_MEDIUM", "HUB_CWD", "HUB_SESSION", "HUB_HOST_SESSION",
-         "HUB_MAIL_STDIN")
+# 常駐の環境から、部品へそのまま渡さない名前（印・控え・名乗り）。名前の一致で落とす（頭合わせにすると
+# `THTH_WS_MAP` まで落ち、THTH と hub が同じ対応表を読む前提が黙って崩れる・監査 T1 の 3）。
+SCRUB = frozenset(("THTH_WS", "THTH_MEDIUM", "THTH_LANE", "THTH_KEY_ID", "THTH_ACTOR", "THTH_ACCOUNTS_DIR",
+                   "THTH_REMOTE_CONFIG", "H2D_ACTOR", "H2D_ACTOR_MEDIUM", "H2D_MCP_MEDIUM", "HUB_CWD", "HUB_SESSION",
+                   "HUB_HOST_SESSION", "HUB_MAIL_STDIN"))
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ def marks(context, medium: str, part: Part) -> dict:
 def environment(context, medium: str, part: Part, carry: dict, base=None) -> dict:
     """部品へ渡す環境: 常駐の環境から印と控えの名前を落とし、運ぶ控え → 印の順に立てる（印が最後に勝つ）。"""
     base = os.environ if base is None else base
-    env = {k: v for k, v in base.items() if not k.startswith(SCRUB)}
+    env = {k: v for k, v in base.items() if k not in SCRUB}
     env.update({k: v for k, v in carry.items() if k in part.carry})
     env.update(marks(context, medium, part))
     env["NO_COLOR"] = "1"
@@ -110,6 +111,9 @@ def execute(context, request) -> dict:
         raise ReportServiceError("unsupported_operation")
     server_passthrough._environment_ok(context)
     name, part, argv, carry = _check(request)
+    if context.lane.startswith(server_passthrough.CONNECTOR_LANE):
+        # コネクタの鍵（段 K）はこの道に入れない。控えは付かない作りだが、守りを Worker の 1 枚にしない（監査 T1 の 1）。
+        raise ReportServiceError("part_medium_unbound")
     digest = getattr(context, "credential_digest", None)
     found = lane_media.lookup(digest, context.workspace) if digest else None
     if found is None or found["lane"] != context.lane or found["workspace"] != context.workspace:
@@ -119,10 +123,9 @@ def execute(context, request) -> dict:
     try:
         proc = subprocess.run([entry, *argv], capture_output=True, text=True, timeout=TIMEOUT,
                               env=environment(context, medium, part, carry), stdin=subprocess.DEVNULL, cwd="/")
-    except subprocess.TimeoutExpired:
-        raise ReportServiceError("upstream_unavailable") from None
-    except OSError:
-        raise ReportServiceError("upstream_unavailable") from None
+    except (subprocess.TimeoutExpired, OSError):
+        # hub が居ない・時間切れ。書く命令は入ったかどうか分からないので、符丁を分けて確かめ方を添える（監査 T1 の 8）。
+        raise ReportServiceError("part_unavailable") from None
     stdout = proc.stdout
     return {"part": name, "rc": proc.returncode, "stdout": stdout[:OUT_MAX], "stderr": proc.stderr[:OUT_MAX // 6],
             "truncated": len(stdout) > OUT_MAX, "workspace": context.workspace, "medium": medium,

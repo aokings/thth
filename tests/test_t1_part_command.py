@@ -172,11 +172,11 @@ def test_the_shape_of_the_request_is_checked(media, fake_hub, fields):
         _ask(context, **fields)
 
 
-def test_a_missing_hub_is_upstream_unavailable(media, monkeypatch, tmp_path):
+def test_a_missing_hub_is_part_unavailable(media, monkeypatch, tmp_path):
     from thth.report_service import ReportServiceError
     context = _issue(media, 8)
     monkeypatch.setenv("THTH_HUB_BIN", str(tmp_path / "no-such-hub"))
-    with pytest.raises(ReportServiceError, match="upstream_unavailable"):
+    with pytest.raises(ReportServiceError, match="part_unavailable"):
         _ask(context)
 
 
@@ -231,7 +231,7 @@ def test_a_command_outside_the_list_returns_the_hubs_own_refusal(media, fake_hub
 def test_the_refusals_are_safe_and_say_why_and_how():
     from thth.refusal_catalog_part_ws import ENTRIES
     from thth.server_writes import SAFE_ERRORS
-    for code in ("part_unsupported", "part_not_open", "part_medium_unbound"):
+    for code in ("part_unsupported", "part_not_open", "part_medium_unbound", "part_unavailable"):
         assert code in SAFE_ERRORS
     for code in ("part_unsupported", "part_not_open", "part_medium_unbound", "part_needs_lane"):
         entry = ENTRIES[code]
@@ -323,3 +323,119 @@ def test_the_whole_vm_door_from_the_bundle(media, fake_hub):
     activity.issue_lane_key(path, OWNER, None, "gamma-other", _key(12))
     item = {**item, "request_id": ("q" * 42) + "2.gamma-garden", "key_sha256": _key(12)}
     assert api_requests.handle(OWNER, item, path)["result"] == {"error": "part_medium_unbound"}
+
+
+
+# ---- 監査 T1（第6・11/29）で足した柵 ---------------------------------------------------------------------------
+
+def test_a_connector_lane_gets_no_medium_and_cannot_enter_even_with_a_record(media, fake_hub):
+    """監査の 1: コネクタの鍵は、鍵を出す所で媒体を付けられず、控えを手で置いても VM が断る（守りを Worker の 1 枚にしない）。"""
+    from thth import activity, lane_media
+    from thth.report_service import ReportServiceError
+    _root, path = media
+    with pytest.raises(ValueError, match="invalid_action"):
+        activity.issue_lane_key(path, OWNER, None, "connector-claude-ai", _key(20), medium="gamma")
+    activity.issue_lane_key(path, OWNER, None, "connector-claude-ai", _key(20))
+    lane_media.record("garden", _key(20), "gamma", "connector-claude-ai", keep=[_key(20)])
+    assert lane_media.lookup(_key(20), "garden") is not None
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(_context(path, _key(20)))
+
+
+def test_cli_refuses_a_connector_lane_without_asking(home, monkeypatch, capsys):
+    rc, calls = _cli(monkeypatch, ["--lane", "connector-claude-ai", "hub", "roster"], {})
+    out = capsys.readouterr()
+    assert rc == 2 and calls.seen == [] and "part_medium_unbound" in out.err and "login --lane connector" not in out.err
+
+
+def test_the_map_setting_of_the_worker_reaches_the_part(media, fake_hub, monkeypatch):
+    """監査の 3: 落とすのは名前の一致だけ。`THTH_WS_MAP`（THTH と hub が同じ対応表を読む設定）は落とさない。"""
+    context = _issue(media, 21)
+    monkeypatch.setenv("THTH_WS_MAP", "/srv/thth/workspaces.json")
+    env = json.loads(_ask(context)["stdout"])["env"]
+    assert env["THTH_WS_MAP"] == "/srv/thth/workspaces.json" and env["THTH_WS"] == "garden"
+
+
+def test_the_environment_gate_is_asked_first(media, fake_hub, monkeypatch):
+    """監査の 4: 置き場の検め（監査 6.0.1 の危ない 1）が落ちれば、hub を打たずに断る。"""
+    from thth import server_parts, server_passthrough
+    from thth.report_service import ReportServiceError
+    context = _issue(media, 22)
+
+    def refuse(ctx):
+        raise ReportServiceError("lane_key_environment_refused")
+
+    monkeypatch.setattr(server_passthrough, "_environment_ok", refuse)
+    ran = []
+    monkeypatch.setattr(server_parts.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(ReportServiceError, match="lane_key_environment_refused"):
+        _ask(context)
+    assert ran == []
+
+
+def test_the_workers_own_marks_and_names_never_reach_the_part(media, fake_hub, monkeypatch):
+    """監査の 5: 頼みが控えを運ばなくても、常駐の環境の控え・名乗り・置き場の名は落ちる。"""
+    context = _issue(media, 23)
+    dropped = ("HUB_CWD", "HUB_SESSION", "HUB_HOST_SESSION", "HUB_MAIL_STDIN", "THTH_ACTOR", "THTH_ACCOUNTS_DIR",
+               "THTH_REMOTE_CONFIG", "H2D_ACTOR", "H2D_ACTOR_MEDIUM", "H2D_MCP_MEDIUM")
+    for name in dropped:
+        monkeypatch.setenv(name, "from-the-worker")
+    env = json.loads(_ask(context, carry={})["stdout"])["env"]
+    for name in dropped:
+        assert name not in env, name
+
+
+def test_an_expired_key_is_refused_even_when_handed_straight_in(media, fake_hub, monkeypatch):
+    """監査の 6: 遠くの道の手前（`api_requests._context`）が期限を見なくても、控えを引く所で断る。"""
+    import datetime as real
+    from thth import lane_media
+    from thth.report_service import ReportServiceError
+    context = _issue(media, 24)
+    later = real.datetime.now(real.timezone.utc) + real.timedelta(days=400)
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    monkeypatch.setattr(lane_media.datetime, "datetime", Clock)
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(context)
+
+
+def test_a_record_for_another_lane_does_not_open(media, fake_hub):
+    from thth import activity, lane_media
+    from thth.report_service import ReportServiceError
+    _root, path = media
+    activity.issue_lane_key(path, OWNER, None, LANE, _key(25))
+    lane_media.record("garden", _key(25), "gamma", "gamma-other", keep=[_key(25)])
+    assert lane_media.lookup(_key(25), "garden") is None
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(_context(path, _key(25)))
+
+
+def test_a_record_in_another_workspace_does_not_open(media, fake_hub, monkeypatch):
+    from thth import activity, lane_media
+    from thth.report_service import ReportServiceError
+    _root, path = media
+    activity.issue_lane_key(path, OWNER, None, LANE, _key(26))
+    context = _context(path, _key(26))
+    asked = []
+    real = lane_media.lookup
+
+    def spy(sha, workspace=None):
+        asked.append(workspace)
+        return real(sha, workspace)
+
+    monkeypatch.setattr(lane_media, "lookup", spy)
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(context)
+    assert asked == ["garden"], "the record is looked up only in the key's own workspace"
+    monkeypatch.setattr(lane_media, "lookup", lambda sha, workspace=None:
+                        {"workspace": "orchard", "lane": LANE, "medium": "delta"})
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(context)
+    monkeypatch.setattr(lane_media, "lookup", lambda sha, workspace=None:
+                        {"workspace": "garden", "lane": "gamma-other", "medium": "gamma"})
+    with pytest.raises(ReportServiceError, match="part_medium_unbound"):
+        _ask(context)

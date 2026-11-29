@@ -696,6 +696,9 @@ def part_passthrough(argv) -> int | None:
     lane = current_lane()
     if lane is None:
         return _fail("part_needs_lane", f"`thth {argv[0]} …` はレーンの鍵で VM の {argv[0]} を打つ道です。`thth --lane <レーン> {argv[0]} …` と打ってください")
+    if lane.startswith(CONNECTOR_LANE):
+        # コネクタのレーンの名は同意の頁だけが付ける（login は `lane_reserved`）。この道には入れない。
+        return _fail("part_medium_unbound", f"レーン {lane} は AI のコネクタの鍵です。hub は手元の CLI のレーンの鍵で打ってください")
     if load() is None:
         return _fail("not_logged_in", f"レーン {lane} の鍵がありません。`thth login --lane {lane} --medium <媒体>` で受け取ってください")
     account = lane_account()

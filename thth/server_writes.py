@@ -28,7 +28,7 @@ SAFE_ERRORS = frozenset(('invalid_request','unsupported_operation','invalid_scop
     # 括りの段 3: 括りの中に通す道（`server_passthrough.ALL` に無い命令・旗／鍵の口座の repo に無い原稿）。
     'pass_unsupported','pass_target_invalid',
     # 段 T1: 部品の通り道（`server_parts`）。部品の名前が表に無い・閉じた部品・媒体の控えの無い鍵。
-    'part_unsupported','part_not_open','part_medium_unbound'))
+    'part_unsupported','part_not_open','part_medium_unbound','part_unavailable'))
 from .lint import REASONS as LINT_REASONS
 # `invalid_draft` に添える理由。**静的な符丁だけ**——lint の日本語 1 行や
 # path をそのままサーバの口から出さない（2.14.1）。
