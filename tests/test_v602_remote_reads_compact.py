@@ -302,3 +302,10 @@ def test_増やした3本もコネクタの通り道で切れない(main_world, 
                                                            "argv": argv})
     assert got["truncated"] is False and got["rc"] == 0
     assert json.loads(got["stdout"])["schema"] == "thth.read.remote/1"
+
+
+def test_元の答えに数でない_depth_cutの欄があっても縮めが落ちない():
+    from thth import remote_reads
+    payload = {"_depth_cut": "x", "a": {"b": 1}, "c": [1, 2]}
+    out = remote_reads._prune(payload, frozenset(), 5, set(), depth=1)
+    assert out["_depth_cut"] == 2
