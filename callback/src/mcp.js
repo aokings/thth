@@ -35,6 +35,7 @@ const NEXT={
   invalid_request:'引数を道具の schema と照らす / check the arguments against the tool schema',
   unsupported_operation:'tools/list の道具を使う / pick a tool from tools/list',
   rate_limited:'1 分待ってからもう一度 / wait a minute',
+  not_found:'その答えはもう残っていません（VM が受けてから約 3 分で消えます。重い読みを並べて呼ぶと間に合わないことがあります）。読む道具なら同じ引数で 1 本ずつ呼び直す。書く道具は送り直さず、読む道具で結果を確かめる / the answer expired: re-call read tools one at a time; never resend a write, read to check instead',
   workspace_not_owned:'その括りの持ち主ではありません（または、その名の括りはありません）。持ち主にコネクタの接続をやり直してもらう',
   workspace_required:'持ち主の括りが 2 つ以上あります。同意の頁で括りを入れて接続をやり直してもらう',
   workspace_has_no_accounts:'その括りにはまだ口座がありません',

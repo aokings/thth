@@ -251,6 +251,9 @@ test('fence 1: an expired access token is 401; another workspace\'s result is re
   const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);
   const other=await callTool(tokens.access_token,'thth_result',{request_id:'A'.repeat(43)+'~'+workspace()});
   assert.equal(content(other).error,'forbidden');assert.equal(other.isError,true);
+  // 消えた答え（同じ括りの知らない id）は not_found と、読み直しの次の一手（6.0.3・受入 6.0.2 の 1）。
+  const gone=content(await callTool(tokens.access_token,'thth_result',{request_id:'B'.repeat(43)+'~'+ws}));
+  assert.equal(gone.error,'not_found');assert.match(gone.next,/1 本ずつ呼び直す/);assert.match(gone.next,/書く道具は送り直さず/);
   const pending=callTool(tokens.access_token,'thth_morning',{name:'proj'});
   await vmAnswer(p,tables,{command:'morning',rc:0,stdout:'SECRET-OTHER-WORKSPACE',stderr:'',truncated:false,workspace:'elsewhere'});
   const mismatch=await pending;
