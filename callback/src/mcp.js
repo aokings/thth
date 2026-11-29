@@ -235,9 +235,16 @@ async function call(name,args,c){
   }
   const answered=await workspaceCall(c.env,sha256,c.workspace,TABLE.operation,{account:c.account,argv});
   // approve の 1 段目は VM が本文と digest を返す（何も書かない）。返せた（または pending）ときだけ 2 段目を開ける。
-  if(first&&(answered.status===200&&!answered.body?.error&&answered.body?.rc===0||answered.status===202))
+  // CLI の 1 段目は rc 1（断りではない・cli.py の cmd_approve）。rc 1 でも 1 段目の答えなら開ける（設計_承認の画面 7）。
+  if(first&&(answered.status===200&&!answered.body?.error&&(answered.body?.rc===0||firstStage(answered.body))||answered.status===202))
     await connectorStub(c.env).noteConfirm(c.device_id,hash,null);
   return finish(answered,c,tool);
+}
+
+// approve の 1 段目の答え（rc 1・`not_until_confirmed: true`・`approved: false`）。断りでなく、2 段目への途中。
+function firstStage(body){
+  if(body?.command!=='approve'||body.rc!==1||typeof body.stdout!=='string')return false;
+  try{const o=JSON.parse(body.stdout);return !!o&&o.not_until_confirmed===true&&o.approved===false;}catch{return false;}
 }
 
 function finish({status,body},c,tool){
@@ -253,5 +260,5 @@ function finish({status,body},c,tool){
   let output=body.stdout;
   if(typeof output==='string'){try{output=JSON.parse(output);}catch{/* JSON でない出力は文字のまま */}}
   const value={command:body.command,rc:body.rc,output,...(body.stderr?{stderr:body.stderr}:{}),...(body.truncated?{truncated:true}:{}),workspace:c.workspace};
-  return body.rc===0?toolText(value):{...toolText(value),isError:true};
+  return body.rc===0||firstStage(body)?toolText(value):{...toolText(value),isError:true};
 }

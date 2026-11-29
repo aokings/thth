@@ -321,7 +321,7 @@ def execute(context, request) -> dict:
 
 def remote_reads_commands():
     """小さな形（`thth.read.remote/1`）を通す読む命令。"""
-    return ("analytics-report", "morning", "observe", "schedule", "unanswered")
+    return ("analytics-report", "morning", "observe", "schedule", "unanswered", "approvals")
 
 
 def lane_status(context, request) -> dict:

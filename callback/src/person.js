@@ -187,16 +187,19 @@ export async function relayRequest(request,env,url) {
 // 表に載るアカウントの束ごとに「そのオーナーの鍵の表・結果」を渡して、待っている依頼を受け取る。
 // 3.13.0 の VM（`keys` を載せない）には依頼を渡さない（応答の形も今のまま）。
 // 括りの段 2: `workspace_keys` を載せる VM には、括りの束にも同じことをする（載せない VM の括りの束は空にする）。
-async function activityRelay(env,person,body,ticket){
+export async function activityRelay(env,person,body,ticket){
   const result=await (await personStub(env,person)).activitySync(body,ticket);
   if(result.status!==200||!result.exchange)return reply(result.status,result.body);
   const requests=[];
+  // 束が今は使えず（例外）結果を受け取れなかった口座・括り。形の断り（200 でない）は送り直しても通らないので入れない。VM はこの名の結果に届いた印を付けず、次の sync で送り直す
+  // （前は 200 なら VM が全部に印を付け、その束の答えが消えた・監査 6.0.3 の範囲の外の気づき 3）。
+  const failed={accounts:[],workspaces:[]};
   for(const [account,keys] of Object.entries(result.exchange)){
     const results=body.results.filter(r=>r.account===account);
     try{
       const got=await (await accountStub(env,account)).apiExchange(person,keys,results);
       if(got.status===200)requests.push(...got.body.requests);
-    }catch{/* アカウントの束が今は使えない: そのアカウントの依頼は次の sync で渡す（結果も VM がもう一度送る）。 */}
+    }catch{failed.accounts.push(account);/* 束が今は使えない: 依頼は次の sync で渡す。結果は VM が送り直す。 */}
   }
   // 括りの束（レーンの鍵）。結果は `workspace_results` から、その括りの分だけ（`workspace` の欄は外して渡す）。
   for(const [workspace,keys] of Object.entries(result.workspaceExchange??{})){
@@ -204,9 +207,10 @@ async function activityRelay(env,person,body,ticket){
     try{
       const got=await (await workspaceStub(env,workspace)).apiExchange(person,keys,results,workspace);
       if(got.status===200)requests.push(...got.body.requests);
-    }catch{/* 括りの束が今は使えない: 次の sync で渡す。 */}
+    }catch{failed.workspaces.push(workspace);/* 括りの束が今は使えない: 次の sync で渡す。 */}
   }
   let size=0;
   const handed=requests.filter(item=>(size+=JSON.stringify(item).length)<=API_HANDOFF_BYTES).slice(0,API_HANDOFF_MAX);
-  return reply(200,{...result.body,requests:handed});
+  const extra=failed.accounts.length||failed.workspaces.length?{exchange_failed:failed}:{};
+  return reply(200,{...result.body,requests:handed,...extra});
 }

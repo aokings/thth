@@ -69,6 +69,7 @@ FULL = {
     "observe": "VM で thth observe <名> --json（全部の欄）",
     "unanswered": "VM で thth unanswered <口座> --json（全部の欄）",
     "schedule": "VM で thth schedule --json（全部の欄）",
+    "approvals": "VM で thth approvals <口座> --json（全部の欄・history と指紋の全桁）",
 }
 
 
@@ -142,6 +143,8 @@ def _shape(payload, command):
 def compact(payload, command: str, budget: int = BUDGET):
     if command == "schedule":
         return compact_schedule(payload, budget)
+    if command == "approvals":
+        return compact_approvals(payload, budget)
     if command not in DROP or not _shape(payload, command):
         return payload
     body = dict(payload)
@@ -218,6 +221,57 @@ def compact_schedule(rows, budget: int = BUDGET):
         out["by_account_omitted"] = out.get("by_account_omitted", 0) + 1
     if _size(out) > budget:
         return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL["schedule"]}}
+    return out
+
+
+# 承認の台帳の行で残す欄（設計_承認の画面 4-3）。history（出来事の全部）と指紋の全桁は落とす。
+APPROVAL_KEYS = ("file", "state", "at", "by", "via", "gate", "revoked_reason", "withdrawn_reason")
+HOLD_KEYS = ("file", "until", "reason", "by", "at")
+SHA_HEAD = 12
+
+
+def _bounded(out, key, rows, budget):
+    """`rows` を前から入るだけ `out[key]` に入れ、入らなかった数を `<key>_more` に書く。"""
+    out[key] = []
+    for row in rows:
+        out[key].append(row)
+        if _size(out) > budget - 40:
+            out[key].pop()
+            break
+    if len(out[key]) < len(rows):
+        out[key + "_more"] = len(rows) - len(out[key])
+
+
+def compact_approvals(payload, budget: int = BUDGET):
+    """approvals --json（`{account, ok, ledger, items, holds, holds_problem}`）。1 口座で 64〜76 万字（11/29 VM）。
+    行を `APPROVAL_KEYS` と指紋の頭にし、状態ごとの数を上に置いて、新しい順に入るだけ残す。止めの行も同じ。
+    台帳の形でなければ（断りの `{ok: false, problem}` で行が無いなど）触らない。"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) or not payload["items"]:
+        return payload
+    items = [r for r in payload["items"] if isinstance(r, dict)]
+    holds = [h for h in payload.get("holds") or [] if isinstance(h, dict)]
+    slim = []
+    for row in items:
+        item = {k: row[k] for k in APPROVAL_KEYS if row.get(k) is not None}
+        if isinstance(row.get("approved_sha"), str):
+            item["approved_sha_head"] = row["approved_sha"][:SHA_HEAD]
+        slim.append(item)
+    slim.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
+    hold_rows = sorted(({k: h[k] for k in HOLD_KEYS if h.get(k) is not None} for h in holds),
+                       key=lambda r: str(r.get("at") or ""), reverse=True)
+    counts = {}
+    for row in items:
+        counts[str(row.get("state"))] = counts.get(str(row.get("state")), 0) + 1
+    out = {"schema": SCHEMA, "report_type": "approvals", "account": payload.get("account"),
+           "ok": payload.get("ok"), "n": len(items), "counts": counts, "holds_n": len(holds),
+           "holds_problem": payload.get("holds_problem"),
+           "compact": {"order": "新しい順（at）", "dropped": ["history", "approved_sha", "ledger"],
+                       "full": FULL["approvals"]}}
+    # 止めは行の半分まで、残りを承認の行に。
+    _bounded(out, "holds", hold_rows, budget // 3 + _size(out))
+    _bounded(out, "items", slim, budget)
+    if _size(out) > budget:
+        return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL["approvals"]}}
     return out
 
 

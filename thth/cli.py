@@ -1725,7 +1725,16 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
     state に書く・設計 3.7.0 §B3）。`thth hold` で止めている原稿は「止めています」と添える（監査 5.31.0 L4）。"""
     holds = {one["path"]: h for one in prepared if (h := _hold_of(one["path"])) is not None}
     if as_json:
+        accounts = {one["account"] for one in prepared}
         _print_json({"approved": False, "count": len(prepared), "bundle_digest": bundle,
+                     # 1 段目の答えの形を、Worker が hold・revoke・withdraw の 1 段目に返す形
+                     # （`callback/src/mcp.js` の confirm_required）にそろえる（設計_承認の画面 7 の 2）。
+                     # 画面とコネクタの AI は status・command・account・confirm を同じ名で読む。
+                     "status": "confirm_required", "command": "approve",
+                     "account": accounts.pop() if len(accounts) == 1 else None,
+                     "confirm": bundle,
+                     "next": "本文の全文を持ち主に見せ、承認すると言われたら同じ引数に confirm を付けて呼ぶ"
+                             f"（CLI は --confirm {bundle}） / show the full text, then call again with confirm",
                      "not_until_confirmed": True,
                      "note": f"{NOT_UNTIL_CONFIRMED}（--confirm {bundle} を付けて実行してください）",
                      "pending_recorded": pending_saved,
