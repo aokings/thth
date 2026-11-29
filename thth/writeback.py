@@ -935,6 +935,7 @@ def _sync(repo_dir: str, *, push: bool) -> tuple:
         # 唯一の例外。queue を読む先そのものが無いので、どのみち公開されない。
         return True, "", None
 
+    gitopts.keep_partial_clone_from_auto_gc(repo_dir)   # 道具の外の git の自動の gc でも壊さない（運用 #10425）
     return _confirm_synced(repo_dir, push=push)
 
 
@@ -1000,7 +1001,9 @@ def _confirm_synced(repo_dir: str, *, push: bool = True) -> tuple:
 
 
 REPAIR_HINT = ("直し方: reflog を空にし（git reflog expire --expire=now --all）、"
-               "git fetch --refetch origin で取り直し、git commit-graph write --reachable で作り直す。"
+               "git -c core.commitGraph=false fetch --refetch origin で取り直し（壊れた commit-graph を読ませない）、"
+               "git commit-graph write --reachable で作り直す。.git/gc.log が残っていれば別の名前へ移す"
+               "（残ると自動の gc が止まったままになる）。"
                "直らなければ thth report file で開発へ")
 
 

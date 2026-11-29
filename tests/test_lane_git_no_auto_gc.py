@@ -72,7 +72,8 @@ def test_履歴に欠けたcommitがあれば壊れの形と直し方を言う(t
     os.remove(os.path.join(repo, ".git", "objects", first[:2], first[2:]))
     msg = writeback.history_damage(repo)
     assert "欠けた commit" in msg and "投稿しません" in msg
-    assert "git fetch --refetch origin" in msg and "thth report file" in msg
+    assert "fetch --refetch origin" in msg and "thth report file" in msg
+    assert "core.commitGraph=false" in msg and "gc.log" in msg   # 11/29 運用 #10425 で要った 2 手
 
 
 def test_commit_graphだけが古いときは止めずに注意を出す(tmp_path, monkeypatch, capsys):
@@ -115,3 +116,29 @@ def test_commit_graphが残りcommitの本体が消えた形も捕まえる(tmp_
     os.remove(os.path.join(repo, ".git", "objects", middle[:2], middle[2:]))
     msg = writeback.history_damage(repo)
     assert "欠けた commit" in msg and "投稿しません" in msg
+
+
+def test_部分cloneはrepoの設定でも自動のgcを止め_ふつうのcloneは書き換えない(tmp_path):
+    """運用 #10425（11/29）: 道具の外の git の自動の gc で、部分 clone の写しが 3 回目に壊れた。"""
+    from thth import gitopts
+    partial, plain = tmp_path / "partial", tmp_path / "plain"
+    for repo in (partial, plain):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(partial), "config", "remote.origin.partialclonefilter", "blob:none"], check=True)
+    get = lambda repo, key: subprocess.run(["git", "-C", str(repo), "config", "--get", key],
+                                           capture_output=True, text=True).stdout.strip()
+    assert gitopts.keep_partial_clone_from_auto_gc(partial) is True
+    assert (get(partial, "gc.auto"), get(partial, "maintenance.auto")) == ("0", "false")
+    assert gitopts.keep_partial_clone_from_auto_gc(partial) is False     # 2 度目は書かない
+    assert gitopts.keep_partial_clone_from_auto_gc(plain) is False
+    assert get(plain, "gc.auto") == ""
+    assert gitopts.keep_partial_clone_from_auto_gc(tmp_path / "none") is False   # repo でない所でも落ちない
+
+
+def test_同期のたびに部分cloneの設定を確かめる(tmp_path, monkeypatch):
+    from thth import gitopts
+    seen = []
+    monkeypatch.setattr(gitopts, "keep_partial_clone_from_auto_gc", lambda repo: seen.append(repo) or False)
+    monkeypatch.setattr(writeback, "_confirm_synced", lambda repo, push=True: (True, "", "x"))
+    writeback.sync_repo_no_push(str(tmp_path))
+    assert seen == [str(tmp_path)]
