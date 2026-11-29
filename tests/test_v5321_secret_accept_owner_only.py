@@ -62,7 +62,8 @@ def test_consumerはtokenがあれば置き換えの前に標準エラーで知�
     before = open(consumer_path).read()
     fake_http(hatena())
     rc, out, err = accept(capsys, "hatena-consumer", NAME, f"{NEW_KEY}\n{NEW_SECRET}\n".encode())
-    assert (rc, answer(out)["code"]) == (0, "ok"), (out, err)
+    assert (rc, answer(out)["code"]) == (4, "stored_unchecked"), (out, err)
+    assert "断られた" not in err and "report" not in err     # 4 は置いた答え。断りの案内を出さない
     assert open(consumer_path).read() != before
     assert "token があります" in err and "consumer を置き換えます" in err
     assert NEW_KEY not in out + err and NEW_SECRET not in out + err
@@ -72,7 +73,7 @@ def test_consumerはtokenが無ければ知らせない(capsys, world, fake_http
     put_secrets(world, token=False)
     fake_http(hatena())
     rc, out, err = accept(capsys, "hatena-consumer", NAME, f"{NEW_KEY}\n{NEW_SECRET}\n".encode())
-    assert rc == 0 and "token があります" not in err
+    assert rc == 4 and "token があります" not in err
 
 
 def test_principal_authのconsumerもtokenがあれば知らせる(world, fake_http):
@@ -102,6 +103,6 @@ def test_AppSecretのApp_IDは数字だけで取り違えは置かない(capsys,
         rc, out, _err = accept(capsys, "app-secret", "threads", (bad + "\n" + secret + "\n").encode())
         assert (rc, answer(out)["code"]) == (10, "invalid_input"), bad
     rc, out, err = accept(capsys, "app-secret", "threads", ("1234567890123456\n" + secret + "\n").encode())
-    assert (rc, answer(out)["code"]) == (0, "ok"), (out, err)
+    assert (rc, answer(out)["code"]) == (4, "stored_unchecked"), (out, err)
     assert secret in path.read_text()
     assert secret_accept.KINDS["app-secret"]["fields"] == ("app_id", "app_secret")

@@ -164,12 +164,12 @@ def test_断って前の鍵を書き戻した入口は3にしない(capsys, tmp_
 
 def test_verifiedはokとstored_with_warningだけ(capsys):
     verified = {code for code, (_rc, state) in secret_accept.CODES.items() if state == "verified"}
-    assert verified == {"ok", "stored_with_warning"}
+    assert verified == {"ok", "stored_with_warning", "stored_unchecked"}
     assert all(state in ("verified", "rejected") for _rc, state in secret_accept.CODES.values())
     assert cli.main(["secret", "kinds", "--json"]) == 0
     for row in json.loads(capsys.readouterr().out):
         states = {answer_.split(":")[1]: answer_.split(":")[0] for answer_ in row["codes"].values()}
-        assert {c for c, s in states.items() if s == "verified"} == {"ok", "stored_with_warning"}, row["kind"]
+        assert {c for c, s in states.items() if s == "verified"} == {"ok", "stored_with_warning", "stored_unchecked"}, row["kind"]
 
 
 # ---------------------------------------------------------------- 7

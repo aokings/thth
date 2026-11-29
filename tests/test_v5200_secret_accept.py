@@ -261,7 +261,7 @@ def test_AppSecretはthreadsだけで置き値を出さない(capsys, tmp_path, 
     rc, out, err = accept(capsys, "app-secret", "x", ("123\n" + secret + "\n").encode())
     assert (rc, answer(out)["code"]) == (11, "target_unknown")
     rc, out, err = accept(capsys, "app-secret", "threads", ("123\n" + secret + "\n").encode())
-    assert (rc, answer(out)["code"]) == (0, "ok"), (out, err)
+    assert (rc, answer(out)["code"]) == (4, "stored_unchecked"), (out, err)
     assert secret in path.read_text() and secret not in out + err
 
 

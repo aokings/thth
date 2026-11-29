@@ -33,6 +33,8 @@ CODES = {
     "ok": (0, "verified"),
     "stored_with_warning": (3, "verified"),   # 置いたが、あとの確かめが落ちた（WordPress の入口のホスト・はてなのブログ・
                                               # 置いたあとの控え。鍵のファイルの中身が前と変わったとき・5.32.1）
+    "stored_unchecked": (4, "verified"),      # 置いたが、動く値か・本人かは照合していない（形だけの 3 種・monban の
+                                              # レビュー 11/29 の 4。LLM に「確かめた」と見せない）
     "invalid_input": (10, "rejected"),
     "target_unknown": (11, "rejected"),
     "wrong_kind": (12, "rejected"),
@@ -71,6 +73,8 @@ KINDS = {
     "thth-login-key": {"fields": ("key",), "target": "thth.me（Mac の鍵）", "owner_only": True,
                        "checked": _FORM_ONLY},
 }
+# 置いたあと `ok` でなく `stored_unchecked` と答える種類（本人や動く値を照合しない）。
+UNCHECKED_KINDS = frozenset(("app-secret", "thth-login-key", "hatena-consumer"))
 # Threads の App ID（数字だけ）。2 つの欄を取り違えて App Secret が App ID の欄に入ると、認可の URL に載る
 # （監査 5.32.0 軽い 9・5.32.1）。
 _APP_ID = re.compile(r"[0-9]{1,32}\Z")
@@ -320,7 +324,7 @@ def accept(kind, target, *, by, expires=None, stdin_bytes=None) -> str:
     finally:
         del values
     if rc == 0:
-        return "ok"
+        return "stored_unchecked" if kind in UNCHECKED_KINDS else "ok"
     if kind in ("wordpress-app-password", "hatena-verifier") and rc == 1 and sink.wrote(out, err):
         return "stored_with_warning"
     if paths and _fingerprint(paths) != before:
