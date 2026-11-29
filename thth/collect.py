@@ -83,6 +83,9 @@ STORY_LIFETIME_HOURS = 24
 GONE_STATE_FILE = "collect_gone.json"
 # 確かめ直しの記録を残す長さ（日）。最後の確かめからこれより古い印は落とす（採取の窓より長く）。
 _GONE_KEEP_DAYS = 60
+# 1 回の一巡で、取りに行った投稿が**みな**新しく「無い」になり、その数がこれ以上なら、投稿が消えたのでなく
+# 鍵から口座が見えていない疑いとして `errors` に 1 行積む（監査 6.0.2 の危ない 2・印は付ける）。
+_GONE_ALL_MIN = 3
 
 
 def _is_gone(exc) -> bool:
@@ -169,7 +172,10 @@ def mark_gone(gone: dict, post_id: str, kind: str, now) -> dict:
     """「無い」と答えた印を付ける（続けば間を延ばす）。付けた印を返す。"""
     kinds = gone.setdefault(str(post_id), {})
     prev = kinds.get(kind) or {}
-    tries = int(prev.get("tries") or 0) + 1
+    raw_tries = prev.get("tries")
+    # 数でない（手で触った・半端に壊れた）ときは 0 から（監査 6.0.2 の軽い 1: 例外で一巡を止めない）。
+    tries = (raw_tries if isinstance(raw_tries, int) and not isinstance(raw_tries, bool) and raw_tries > 0
+             else 0) + 1
     hours = _GONE_RETRY_HOURS[min(tries, len(_GONE_RETRY_HOURS)) - 1]
     mark = {"first_at": prev.get("first_at") or jst.iso(now), "last_at": jst.iso(now),
             "tries": tries, "next_at": jst.iso(now + datetime.timedelta(hours=hours))}
@@ -812,10 +818,16 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                     if follow_cfg["enabled"] else {})
     # 媒体が「無い」と答えた投稿の印（`_GONE_RETRY_HOURS`）。変わったときだけ書く。
     gone = read_gone(follow_state_dir, log=log)
-    gone_changed = False
+    # 古い印が残っていれば、この回で書き直して落とす（監査 6.0.2 の軽い 5: 書く回にしか掃除しなかった）。
+    _keep = now - datetime.timedelta(days=_GONE_KEEP_DAYS)
+    gone_changed = any((jst.parse(v.get("last_at")) or now) < _keep
+                       for kinds in gone.values() for v in kinds.values())
+    # この回で取りに行った数と、新しく「無い」になった数（`_GONE_ALL_MIN`）。
+    gone_tally = {"tried": 0, "gone": 0}
 
     def note_gone(post_id, kind):
         nonlocal gone_changed
+        gone_tally["gone"] += 1
         mark = mark_gone(gone, post_id, kind, now)
         gone_changed = True
         log(_gone_message(account_name, str(post_id), kind, mark))
@@ -1009,6 +1021,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 # `metrics_of()` が断るようになったので、`available is not None`
                 # の枝は無くなった——**その枝が「埋めない」経路**で、
                 # 「媒体に無い」と「取れなかった」が同じ形になっていた。
+                gone_tally["tried"] += 1
                 metrics, available = adapter_base.metrics_of(adapter.insights(post_id))
                 for name in measured_mod.POST_METRIC_NAMES:
                     if name not in available:
@@ -1032,6 +1045,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 # **会話全体を取る**（設計 §5・2026-09-12 に実装の逸脱が発覚）。
                 # `/replies` は**上位 1 階層だけ**なので、**返信への返信——
                 # つまりうちの側の発言——が台帳に残らなかった。**
+                gone_tally["tried"] += 1
                 replies = _fetch_replies(adapter, account_cfg, post_id,
                                          fm.get("reply_to") or parents.get(str(post_id)), owned)
             except Exception as e:
@@ -1052,6 +1066,11 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
 
     if gone_changed:
         write_gone(follow_state_dir, gone, now=now, log=log)
+    if gone_tally["gone"] >= _GONE_ALL_MIN and gone_tally["gone"] == gone_tally["tried"]:
+        errors.append(f"gone_all: 取りに行った {gone_tally['tried']} 件がみな「無い」と答えました。"
+                      "なぜ: 投稿が一度に消えたより、鍵から口座が見えていない（ページの役が外れた・IG がページから"
+                      "外れた）疑いが強いです。通すには: 鍵から口座が見えているかを見て、直ったら次の確かめで戻ります。"
+                      "もっと良く: 本当に消したのなら thth retract <口座> <id> --already-gone で記録すると、この知らせは出ません")
 
     # --- 会話の続く投稿の取り直し（4.4.0）。**失敗は `errors` に積まない**——採取の
     # 終了コードも投稿の道も悪くしない。理由は log に残す（次の回が取り直す）。

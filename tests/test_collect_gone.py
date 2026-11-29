@@ -245,3 +245,83 @@ def test_ストーリーは24時間を過ぎたら採取しない(tmp_path, isol
     assert rc == 0
     assert "911" in adapter.insight_calls and "913" in adapter.insight_calls
     assert "912" not in adapter.insight_calls + adapter.reply_calls
+
+
+# ---------------------------------------------------------------- 監査 6.0.2（11/29）
+
+@pytest.mark.parametrize("path_of", [lambda v: f"{v}/{IG_ID}", lambda v: f"{v}/{IG_ID}/insights"],
+                         ids=["口座の数", "口座の日次"])
+def test_口座そのものへの読みのsubcode33は無いと言わず_今までどおり権限の判定へ(path_of):
+    """危ない 2: 口座ごと見えない（ページの役が外れた等）のを「投稿が無い・鍵は関係ない」と言わない。"""
+    from thth.adapters import facebook as fb
+    v = "/" + fb.GRAPH_VERSION
+    with fake_graph({("GET", path_of(v)): (400, GONE_BODY)}) as (url, _):
+        a, _ = _ig(url)
+        with pytest.raises(base.AdapterError) as got:
+            a._get(path_of(""), "口座の読み", params={"fields": "id"}, permission="instagram_basic")
+    assert not isinstance(got.value, base.PostGone)
+    assert not collect_mod._is_gone(got.value)
+
+
+def test_無いと言う文は鍵を言い切らない():
+    from thth.adapters import facebook as fb
+    v = "/" + fb.GRAPH_VERSION
+    with fake_graph({("GET", f"{v}/17915694537490162"): (400, GONE_BODY)}) as (url, _):
+        a, _ = _ig(url)
+        with pytest.raises(base.PostGone) as got:
+            a.insights("17915694537490162")
+    said = str(got.value)
+    assert "この id だけなら" in said and "鍵の権限の欠けではない" not in said
+
+
+def test_取りに行った投稿がみな無いなら_口座が見えていない疑いを1行積む(tmp_path, isolated_account_factory):
+    account = _account(tmp_path, isolated_account_factory)
+    ids = ["31", "32", "33"]
+    for pid in ids:
+        _sent(account["name"], pid)
+    adapter = Adapter({(pid, kind): (lambda: http_error(400, GONE_BODY))
+                       for pid in ids for kind in ("insights", "conversation")})
+    rc, lines = _collect(account["name"], adapter)
+    assert rc == 1, lines
+    assert "gone_all" in "\n".join(lines) and "口座" in "\n".join(lines)
+    # 印は付ける（次の回に 10 分ごとには叩かない）。
+    assert set(collect_mod.read_gone(accounts_mod.state_dir_for(account["name"]))) == set(ids)
+
+
+def test_一部だけ無いなら失敗に数えない(tmp_path, isolated_account_factory):
+    account = _account(tmp_path, isolated_account_factory)
+    for pid in ["41", "42", "43", "44"]:
+        _sent(account["name"], pid)
+    adapter = Adapter({(pid, kind): (lambda: http_error(400, GONE_BODY))
+                       for pid in ["41", "42", "43"] for kind in ("insights", "conversation")})
+    rc, lines = _collect(account["name"], adapter)
+    assert rc == 0, lines
+
+
+@pytest.mark.parametrize("tries", ["abc", [1], None, True, -2], ids=["文字", "list", "null", "bool", "負"])
+def test_印のtriesが数でなくても一巡を止めない(tmp_path, isolated_account_factory, tries):
+    """軽い 1: 手で触った・半端に壊れた collect_gone.json で例外にしない。"""
+    account = _account(tmp_path, isolated_account_factory)
+    state = accounts_mod.state_dir_for(account["name"])
+    _sent(account["name"], "51")
+    past = jst.iso(NOW - datetime.timedelta(hours=1))
+    collect_mod.write_gone(state, {"51": {"insights": {"first_at": past, "last_at": past, "tries": tries,
+                                                       "next_at": past}}}, now=NOW)
+    adapter = Adapter({("51", "insights"): lambda: http_error(400, GONE_BODY)})
+    rc, lines = _collect(account["name"], adapter)
+    assert rc == 0, lines
+    assert collect_mod.read_gone(state)["51"]["insights"]["tries"] == 1
+
+
+def test_古い印は読んだ回に落とす(tmp_path, isolated_account_factory):
+    """軽い 5: 印が動かない回でも、60 日より古い印を残さない。"""
+    account = _account(tmp_path, isolated_account_factory)
+    state = accounts_mod.state_dir_for(account["name"])
+    old = jst.iso(NOW - datetime.timedelta(days=collect_mod._GONE_KEEP_DAYS + 1))
+    collect_mod.write_gone(state, {"61": {"insights": {"first_at": old, "last_at": old, "tries": 3,
+                                                       "next_at": old}}},
+                           now=NOW - datetime.timedelta(days=collect_mod._GONE_KEEP_DAYS + 1))
+    assert "61" in collect_mod.read_gone(state)
+    _sent(account["name"], "62")
+    assert _collect(account["name"], Adapter())[0] == 0
+    assert "61" not in collect_mod.read_gone(state)
