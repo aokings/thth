@@ -82,7 +82,7 @@ def compact(board, budget: int = BUDGET) -> dict:
     out["board_schema"] = board.get("schema")
     app = board.get("app")
     if isinstance(app, dict):
-        out["app"] = {k: app[k] for k in ("head", "release_ref", "behind_cached_release") if k in app}
+        out["app"] = {k: app[k] for k in ("head", "release_ref", "behind_cached_release", "lane_key_refusals") if k in app}
     rows = [r for r in (_row(row) for row in board["accounts"]) if r is not None]
     out["accounts"] = rows
     out["compact"] = {"list_max": LIST_MAX, "full": FULL}

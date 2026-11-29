@@ -5083,6 +5083,8 @@ def cmd_board(args) -> int:
         from . import worker_version as _worker_version
         for _line in _worker_version.board_lines(app.get("worker")):
             print(_line)
+        for _line in _worker_version.lane_refusal_lines(app.get("lane_key_refusals")):
+            print(_line)
         # **台帳の置き場を 1 行**（設計 v2 §3・v2-2a）。下に並ぶ顔ぶれが
         # どこから来たのかを、並べる前に言う。
         print(account_cli_mod.where_line())

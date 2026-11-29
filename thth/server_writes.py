@@ -110,8 +110,9 @@ def current(context, account, *, write=False, kind=accounts.ACCOUNT_KIND):
                 or found.allowed_accounts[account] != context.allowed_accounts[account]
                 or found != replace(context,allowed_accounts=found.allowed_accounts)):
             error('credential_changed')
-        from .report_isolation import validate_environment
-        validate_environment(root, found.allowed_accounts)
+        # 資格の括りに入って検める（main のレーンの鍵は main の秘密が根の外でよい・監査 6.0.1 の軽い 4）。
+        from .report_isolation import validate_context
+        validate_context(root, found)
     from . import leave_gate
     if leave_gate.stopped(account):
         try:leave_gate.check_busy(account)

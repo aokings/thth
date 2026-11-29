@@ -132,3 +132,70 @@ def test_cli_lane_gets_the_small_board_when_the_full_one_is_too_long(main_world)
                                              "argv": ["board", "--json"]})
     assert got["truncated"] is False
     assert len(json.loads(got["stdout"])["accounts"]) == N_ACCOUNTS
+
+
+# --------------------------------------------------------------------------- 監査 6.0.1 の軽い 4
+
+@pytest.mark.parametrize("account", ["alpha-main", "beta-main"])
+def test_main_lane_key_can_use_account_status(main_world, account):
+    """通り道でない口（account_status）も、main のレーンの鍵で答える（beta-main は秘密が根の外）。
+    6.0.1 までは `server_writes.current` が括りにも入らず外も許さない古い検めを呼び、request_failed だった。"""
+    from thth import api_requests
+    from tests.test_v601_lane_key_remote_gate import _item, _owner_map
+    from tests.test_v600_main_lane_key_worker import OWNER, _key
+    root, path = main_world
+    _owner_map(root)
+    got = api_requests.handle(OWNER, _item(account, "account_status", {}, _key("lane")), path)
+    assert "error" not in got["result"], got["result"]
+
+
+def test_diagnose_does_not_report_an_isolation_problem_for_the_main_lane_key(main_world):
+    from thth import admin_diagnose
+    root, path = main_world
+    assert admin_diagnose._isolation(_lane_context(path)) is None
+
+
+# --------------------------------------------------------------------------- 監査 6.0.1 の軽い 1
+
+def test_a_failing_lane_key_is_said_once_and_shown_on_the_board(main_world, monkeypatch, tmp_path, capsys):
+    """落ちたレーンの鍵の知らせは、顔ぶれが変わったときだけ 1 行。board（JSON・人向け・リモートの小さな形）にも出る。"""
+    from thth import cli, worker
+    from tests.test_v600_main_lane_key_worker import _quiet_worker
+    from tests.test_v601_lane_key_remote_gate import _break_main
+    root, path = main_world
+    _quiet_worker(monkeypatch)
+    worker.run_once(path)
+    assert "lane_key_environment_refused" not in capsys.readouterr().err
+    _break_main(root, tmp_path)
+    for _ in range(3):
+        worker.run_once(path)
+    err = capsys.readouterr().err
+    assert err.count("lane_key_environment_refused") == 1, err
+    board = json.loads(_remote_board_text(path))
+    assert board["app"]["lane_key_refusals"] == [{"workspace": "main", "lane": LANE, "reason": "resource_outside_root"}]
+    assert cli.main(["board"]) == 0
+    assert f"レーンの鍵が使えません**: 括り main・レーン {LANE}" in capsys.readouterr().out
+    # 直すと 1 行で戻り、board から消える。
+    (root / "accounts" / "gamma-main.json").rename(tmp_path / "gamma-main.json.aside")
+    worker.run_once(path)
+    worker.run_once(path)
+    err = capsys.readouterr().err
+    assert err.count(f"lane_key_environment_ok: main {LANE}") == 1 and "refused" not in err, err
+    assert json.loads(_remote_board_text(path))["app"]["lane_key_refusals"] == []
+
+
+def _remote_board_text(path):
+    from dataclasses import replace
+    from thth import server_passthrough
+    # 検めに落ちた鍵では通り道に入れないので、写しの資格（同じ括り・別のレーン・検めを通す口座だけ）で読む。
+    context = replace(_lane_context(path), lane="connector-probe", allowed_accounts={"alpha-main": "alphaproj"})
+    import thth.server_passthrough as sp
+    original = sp._environment_ok
+    sp._environment_ok = lambda c: None
+    try:
+        got = server_passthrough.execute(context, {"operation": "ws_command", "account": "alpha-main",
+                                                   "argv": ["board", "--json"]})
+    finally:
+        sp._environment_ok = original
+    assert got["rc"] == 0, got["stderr"]
+    return got["stdout"]

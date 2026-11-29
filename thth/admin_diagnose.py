@@ -30,13 +30,13 @@ def _isolation(context):
     if not path:
         return None
     from .report_http import load_credentials
-    from .report_isolation import IsolationError, validate_environment
+    from .report_isolation import IsolationError, validate_context
     try:
         root, _ = load_credentials(Path(path))
     except Exception:
         return None
     try:
-        validate_environment(root, context.allowed_accounts)
+        validate_context(root, context)  # 口と同じ検め（監査 6.0.1 の軽い 4）
     except IsolationError as exc:
         reason = str(exc)
         return reason, ISOLATION_HINTS.get(reason, ISOLATION_FALLBACK).format(root=root)

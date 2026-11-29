@@ -881,6 +881,12 @@ def board_summary(now=None) -> dict:
         app["worker"] = worker_version.status()
     except Exception:
         app["worker"] = None
+    # 検めに落ちているレーンの鍵（worker が残す・監査 6.0.1 の軽い 1）。記録が無ければ None。
+    try:
+        from . import worker_version
+        app["lane_key_refusals"] = worker_version.lane_refusals()
+    except Exception:
+        app["lane_key_refusals"] = None
     # **走っているものの一覧**（`--json` の読み手用）。アカウントの実行ロックを
     # 握っているものの名前と、自己更新（`_app.lock`）が走っていれば `"_app"`。
     running = [row["account"] for row in accounts_out if row.get("running")]

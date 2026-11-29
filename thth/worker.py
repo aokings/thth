@@ -61,11 +61,36 @@ def expire_leftover_jobs():
     return changed
 
 
+_LAST_REFUSED={}   # 資格のファイルの道 → 前の一巡で落ちていた行（括り・レーン → 行）
+
+
+def _note_lane_refusals(credentials_path,refused):
+    """落ちたレーンの鍵の知らせは、顔ぶれが変わったときだけ（監査 6.0.1 の軽い 1: 2 秒おきに同じ行を出し続けない）。
+
+    stderr（journal）に 1 行ずつ出し、board が読む記録（`worker_version.record_lane_refusals`）を書き直す。
+    戻った行は `lane_key_environment_ok` と 1 行。process が起き直したら最初の一巡で一度だけ言い直す。
+    """
+    import sys
+    from . import worker_version
+    now={(r['workspace'],r['lane']):r for r in refused}
+    last=_LAST_REFUSED.get(str(credentials_path))
+    if last is not None and {k:v['reason'] for k,v in now.items()}=={k:v['reason'] for k,v in last.items()}:
+        return
+    for key,row in now.items():
+        if last is None or key not in last or last[key]['reason']!=row['reason']:
+            print(f"lane_key_environment_refused: {row['workspace']} {row['lane']} {row['reason']}",file=sys.stderr)
+    for key in (last or {}):
+        if key not in now:
+            print(f"lane_key_environment_ok: {key[0]} {key[1]}",file=sys.stderr)
+    worker_version.record_lane_refusals(refused)
+    _LAST_REFUSED[str(credentials_path)]=now
+
+
 def run_once(credentials_path):
     from .report_http import load_credentials
     root, credentials=load_credentials(Path(credentials_path))
     from .report_isolation import IsolationError, validate_context
-    import sys
+    refused=[]
     for item in credentials:
         try:
             validate_context(root,item[3])
@@ -74,7 +99,8 @@ def run_once(credentials_path):
             # 資格のファイルの行は今までどおり止める（運営者の置いた資格が崩れたら気づかせる）。
             if item[3].lane is None:
                 raise
-            print(f"lane_key_environment_refused: {item[3].workspace} {item[3].lane} {exc}",file=sys.stderr)
+            refused.append({'workspace':str(item[3].workspace),'lane':str(item[3].lane),'reason':str(exc)})
+    _note_lane_refusals(credentials_path,refused)
     # 招待リンク（設計 3.10.0）: 押された招待を拾い、認可の完了で口座を用意する。
     # 同じ常駐に載せる（Worker を定期に見ている process は 1 つにする）。
     from . import invites
