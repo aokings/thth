@@ -40,6 +40,16 @@ esac
 
 HOST="${THTH_SSH_HOST:-wt}"
 REMOTE='PATH="$HOME/.local/bin:$PATH"; exec thth'
+# 6.0.3（段 6）: 手元で括りを名指ししていれば（`THTH_WS`）、VM へ運ぶ。ssh は環境を運ばないので、
+# 運ばないと VM に名指しの印があるとき `workspace_name_required` で断られる（実装 第18 11/30）。
+# 名の形（小文字・数字・`-`・32 字まで）でないものは運ばずに断る（VM の命令の行に混ぜない）。
+if [ -n "${THTH_WS:-}" ]; then
+  ws_re='^[a-z][a-z0-9-]{0,31}$'
+  if ! [[ "$THTH_WS" =~ $ws_re ]]; then
+    echo "thth-remote: THTH_WS の名の形が違います（小文字で始まる英小文字・数字・- の 32 字まで）" >&2; exit 2
+  fi
+  REMOTE="THTH_WS=$THTH_WS; export THTH_WS; $REMOTE"
+fi
 for arg in "$@"; do
   REMOTE+=" $(printf '%q' "$arg")"
 done

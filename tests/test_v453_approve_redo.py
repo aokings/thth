@@ -264,3 +264,34 @@ def test_first_approval_has_no_replaces_line(tmp_path, isolated_account_factory)
     pair, _acct = _setup(tmp_path, isolated_account_factory)
     first = run_thth(["approve", str(Path(pair["work"]) / REL)])
     assert "差し替わります" not in first.stdout and "承認済みです" not in first.stdout
+
+
+# ---------------------------------------------------------------- (5) 括りの名指しを VM へ運ぶ（6.0.3・段 6）
+
+def _wrapper_env_cmd(tmp_path):
+    """偽の ssh: VM で打つ命令の行（最後の引数）を書く。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    ssh = bin_dir / "ssh"
+    ssh.write_text('#!/bin/sh\nfor a; do last="$a"; done\nprintf "%s\\n" "$last" >> "' + str(log) + '"\n')
+    ssh.chmod(0o755)
+    wrapper = tmp_path / "thth"
+    wrapper.write_text(WRAPPER.read_text())
+    wrapper.chmod(0o755)
+    return wrapper, {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}, log
+
+
+def test_wrapperは手元のTHTH_WSをVMへ運び形の違う名は断る(tmp_path):
+    wrapper, env, log = _wrapper_env_cmd(tmp_path)
+    subprocess.run(["/bin/bash", str(wrapper), "board", "--json"], env={**env, "THTH_WS": "main"},
+                   text=True, timeout=30, check=True)
+    line = log.read_text().splitlines()[-1]
+    assert line.startswith("THTH_WS=main; export THTH_WS; ") and line.endswith("exec thth board --json"), line
+    subprocess.run(["/bin/bash", str(wrapper), "board"], env=env, text=True, timeout=30, check=True)
+    assert "THTH_WS" not in log.read_text().splitlines()[-1]          # 名指しが無ければ今までどおり
+    for bad in ("Main", "main;id", "a b", "x" * 33, "-x", "main\nid"):
+        done = subprocess.run(["/bin/bash", str(wrapper), "board"], env={**env, "THTH_WS": bad},
+                              text=True, timeout=30, capture_output=True)
+        assert done.returncode == 2 and "THTH_WS" in done.stderr, bad
+    assert len(log.read_text().splitlines()) == 2                     # 断ったときは ssh を呼ばない
