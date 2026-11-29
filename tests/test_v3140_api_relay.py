@@ -41,6 +41,7 @@ class ApiWorker:
         self.pending = {}
         self.results = {}
         self.legacy = legacy
+        self.actions, self.completed = [], []   # 操作を 1 回だけ渡す・届いた操作の結果
 
     def __call__(self, kind, subject, operation, body):
         assert (kind, operation) == ("activity", "sync")
@@ -55,7 +56,9 @@ class ApiWorker:
             self.results.setdefault(row["request_id"], []).append(row)
             self.pending.pop(row["request_id"], None)
         handed = [item for item in self.pending.values() if item["key_sha256"] in keys or item.get("force")]
-        return {"status": "synced", "actions": [],
+        self.completed.extend(body.get("completed") or [])
+        actions, self.actions = self.actions, []
+        return {"status": "synced", "actions": actions,
                 "requests": [{k: v for k, v in item.items() if k != "force"} for item in handed]}
 
     def ask(self, operation, key_sha256, account="alpha", force=False, **body):
@@ -345,3 +348,23 @@ def test_受けて間に合わない依頼は行わない(env, worker, monkeypat
     marks = list((env["root"] / "state/alpha/requests").glob("*.json"))
     assert len(marks) == 2                                      # 行わなかった依頼の印は無い
     assert activity.STALE_AFTER_SECONDS < 180
+
+
+def test_操作の結果は依頼の前に上げ_二度は載せない(env, worker, monkeypatch):
+    """監査 6.0.3 の範囲の外の気づき 2: コネクタのつなぎ直し（レーンの鍵の発行）の結果が、同じ巡の重い読みの
+    終わりまで Worker に届かなかった。依頼を行う前に上げる。"""
+    monkeypatch.setattr(activity, "apply", lambda person, action, path: {"id": action["id"], "outcome": "done"})
+    worker.actions = [{"id": "op-1", "kind": "noop"}]
+    ids = [worker.ask("draft_list", key_of(env)) for _ in range(2)]
+    seen = []
+    real = api_requests.handle
+
+    def watch(person, item, credentials_path):
+        seen.append(len(worker.completed))
+        return real(person, item, credentials_path)
+
+    monkeypatch.setattr(api_requests, "handle", watch)
+    completed, _ = sync(env)
+    assert completed == [{"id": "op-1", "outcome": "done"}]
+    assert seen == [1, 1]                                      # 依頼を行う前に届いている
+    assert worker.completed == [{"id": "op-1", "outcome": "done"}]   # 二度は載せない

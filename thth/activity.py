@@ -705,6 +705,12 @@ def _sync(person, names, credentials_path):
     # 次の依頼を行う前に、持っている答えを上げる（軽い答えを重い依頼の後ろで待たせない・監査 6.0.3 の軽い 2）。
     # 上げるたびに鍵の表を引き直す（行っている間に取り消した鍵を載せ続けない・同 軽い 3）。
     # 受けて STALE_AFTER_SECONDS を過ぎた依頼は行わない（印も置かない。Worker の行は自分で消える）。
+    # 操作の結果（コネクタのつなぎ直しの鍵の発行など）は、依頼を行う前に上げる（重い読みの終わりまで待たせない）。
+    if completed and requests:
+        _, level = _push(person, names, credentials_path, completed, tables if level > PLAIN else None, [], level)
+        completed_sent = True
+    else:
+        completed_sent = False
     results = []
     for item in requests:
         if results and level > PLAIN:
@@ -722,8 +728,9 @@ def _sync(person, names, credentials_path):
     if results and level > PLAIN:
         tables = _tables(person, credentials_path)
     sent = api_requests.batch(results)
-    if completed or sent:
-        _, level = _push(person, names, credentials_path, completed, tables if level > PLAIN else None, sent, level)
+    if (completed and not completed_sent) or sent:
+        _, level = _push(person, names, credentials_path, [] if completed_sent else completed,
+                         tables if level > PLAIN else None, sent, level)
         if level > PLAIN:
             api_requests.delivered([row for row in sent if level == FULL or "workspace" not in row])
     return completed, bool(requests) or len(sent) < len(results)
