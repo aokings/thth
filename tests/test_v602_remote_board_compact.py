@@ -201,3 +201,14 @@ def _remote_board_text(path):
         sp._environment_ok = original
     assert got["rc"] == 0, got["stderr"]
     return got["stdout"]
+
+
+def test_一番上の欄そのものが大きくても上限に収まる():
+    """監査 6.0.2 の軽い 2: running や落ちたレーンの行が大きいと、口座を全部落としても上限を超えた。"""
+    from thth import remote_board
+    board = {"schema": "thth.board/1", "generated_at": "x", "running": [{"cmd": "大" * 141000}],
+             "accounts": [{"account": "a", "approved_waiting": 1}]}
+    small = remote_board.compact(board)
+    text = json.dumps(small, ensure_ascii=False, separators=(",", ":"))
+    assert len(text) <= remote_board.BUDGET
+    assert small == {"schema": "thth.board.remote/1", "compact": {"overflow": True, "full": remote_board.FULL}}
