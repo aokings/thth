@@ -181,7 +181,7 @@ def compact(payload, command: str, budget: int = BUDGET):
 
 
 # 予約の一覧の行で残す欄（画面と AI が「いつ・どの口座・何が止まっているか」を読む欄）。
-SCHEDULE_KEYS = ("account", "file", "publish_at", "status", "topic", "head", "past", "expired", "urgent",
+SCHEDULE_KEYS = ("account", "file", "path", "publish_at", "status", "topic", "head", "past", "expired", "urgent",
                  "held_until", "held_reason", "waiting_for", "queued_for", "not_after", "reply_to_unresolved")
 HEAD_MAX = 60
 
@@ -198,7 +198,7 @@ def compact_schedule(rows, budget: int = BUDGET):
             item["head"] = item["head"][:HEAD_MAX] + "…"
         slim.append(item)
     out = {"schema": SCHEMA, "report_type": "schedule", "n": len(rows), "items": slim,
-           "compact": {"dropped": ["path", "repo", "reply_to", "reply_to_file"], "full": FULL["schedule"]}}
+           "compact": {"dropped": ["repo", "reply_to", "reply_to_file"], "full": FULL["schedule"]}}
     if _size(out) <= budget:
         return out
     by_account = {}
@@ -263,7 +263,7 @@ def compact_approvals(payload, budget: int = BUDGET):
     for row in items:
         counts[str(row.get("state"))] = counts.get(str(row.get("state")), 0) + 1
     out = {"schema": SCHEMA, "report_type": "approvals", "account": payload.get("account"),
-           "ok": payload.get("ok"), "n": len(items), "counts": counts, "holds_n": len(holds),
+           "ok": payload.get("ok"), "require_gate": payload.get("require_gate"), "n": len(items), "counts": counts, "holds_n": len(holds),
            "holds_problem": payload.get("holds_problem"),
            "compact": {"order": "新しい順（at）", "dropped": ["history", "approved_sha", "ledger"],
                        "full": FULL["approvals"]}}

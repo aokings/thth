@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>承認 | THTH</title><style>
+
+:root{color-scheme:light dark;--bg:#fffdf8;--ink:#26221c;--sub:#6b645a;--faint:#9a9286;--line:#ece6da;--card:#fff;--warm:#f0a040;--blue:#2c5a8c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,-apple-system,"Hiragino Sans",sans-serif;line-break:strict}
+main{max-width:640px;margin:auto;padding:20px;border:1px solid var(--line);border-radius:12px}
+h1{font-size:21px;line-height:1.4;margin:0}
+header{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+header small,.muted{color:var(--sub)}
+small,.hint{font-size:13px}
+.mono,time{font-family:ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:7px 13px}
+button:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button:disabled{cursor:not-allowed;opacity:.55}
+.selected,.primary{background:var(--ink);color:var(--bg)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:11px;overflow:hidden}
+.field{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;padding:10px 15px;border-bottom:1px solid var(--line)}
+.field:last-child{border:0}
+.label{color:var(--sub)}
+.value{overflow-wrap:anywhere;white-space:pre-wrap}
+.bodytext{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
+.bodycard{padding:15px;margin-top:13px}
+.bodycard .label{margin-bottom:8px}
+.hint{color:var(--faint)}
+.controls{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 13px}
+.row{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:10px;align-items:center;padding:13px 15px;border-bottom:1px solid var(--line);animation:rise .35s ease-out backwards}
+.row:last-child{border:0}
+.row .time{font-size:20px;font-weight:700;overflow-wrap:anywhere}
+.row>div{min-width:0;overflow-wrap:anywhere}
+.row .id{color:var(--faint);font-size:13px}
+.badge{background:#fff0da;color:#855300;border-radius:20px;padding:2px 10px;font-size:13px}
+.badge.scheduled{background:#e7eff8;color:#2c5a8c}
+.dots i{display:inline-block;width:6px;height:6px;margin:0 2px;background:var(--warm);border-radius:50%;animation:hop 1s infinite}.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}@keyframes hop{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}
+.eyes{transform-origin:center;animation:blink 4s infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}
+95%{transform:scaleY(.1)}
+}
+.row.leaving{animation:leave .3s ease-in forwards}
+.trace{color:var(--faint);font-size:13px}
+.gone{text-decoration:line-through}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.metric{border:1px solid var(--line);background:var(--card);border-radius:11px;padding:14px;overflow-wrap:anywhere}
+.metric strong{display:block;font-size:26px}
+.status{margin-top:12px;padding:12px;border-radius:8px;background:#e4f2e7;color:#27633c}
+.action{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.stamp{display:flex;align-items:center;gap:16px}
+.seal{border:2px solid #c6442e;border-radius:50%;color:#c6442e;width:58px;height:58px;display:grid;place-items:center;font-weight:bold;font-size:22px}
+.done{animation:rise .3s ease-out backwards}
+@keyframes rise{from{opacity:0;transform:translateY(5px)}
+to{opacity:1;transform:none}
+}
+@keyframes leave{from{opacity:1;transform:none}
+to{opacity:0;transform:scaleY(.1)}
+}
+@media(max-width:480px){main{padding:14px}
+.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.row{grid-template-columns:75px minmax(0,1fr) auto}
+.field{grid-template-columns:60px minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}
+}
+@media(prefers-color-scheme:dark){:root{--bg:#211f1b;--ink:#f5f0e7;--sub:#c6beb2;--faint:#b8afa2;--line:#514a40;--card:#2c2924;--blue:#a5c6ef}
+.badge{background:#59452b;color:#ffe2a6}
+.badge.scheduled{background:#30445b;color:#d9eaff}
+.status{background:#283f30;color:#cae9d2}
+}
+
+
+h2{font-size:16px;margin:18px 0 8px;display:flex;gap:8px;align-items:baseline}
+h2 small{font-weight:normal}
+.tail{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.empty{padding:13px 15px}
+.notice{margin:10px 0;padding:12px;border-radius:8px;background:#fff0da;color:#6b4300}
+.part{border-bottom:1px solid var(--line)}
+.part:last-child{border:0}
+#card{margin-top:14px}
+#card h2{margin:0;padding:12px 15px;border-bottom:1px solid var(--line)}
+#card .action{padding:0 15px 14px}
+@media(prefers-color-scheme:dark){.notice{background:#59452b;color:#ffe2a6}}
+</style></head>
+<body>
+<main><header><svg class="face" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12" fill="#ffd27a"/><g class="eyes" fill="#3a2a1a"><circle cx="10" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/></g><path d="M10 17 Q14 21 18 17" fill="none" stroke="#3a2a1a" stroke-width="1.5"/></svg><h1>承認</h1><small id="account" class="mono"></small></header><div id="message" class="hint" role="status" aria-live="polite">結果を待っています。</div><span id="dots" class="dots" aria-hidden="true" hidden><i></i><i></i><i></i></span><p class="hint">会話の中の画面は CLI の手です。押した物は、同じ書く道具の 2 段を通って THTH が行います。画面で押しても、人が押した証明にはなりません。確かめはサーバの digest です。</p><div id="readonly" class="notice" role="status" hidden>このコネクタは読むだけで許されています。承認・止める・取り消すには、持ち主が同意の頁で「読むだけ」を外して許し直してください。</div><div id="gate" class="notice" role="status" hidden></div><section id="card" class="card" hidden><h2 id="card-title">確定</h2><div id="card-fields"></div><div id="card-gate" class="notice" role="status" hidden></div><div class="action"><button id="confirm" class="primary" disabled>確定</button><button id="cancel">やめる</button><span class="hint">画面で押しても、人が押した証明にはなりません。確かめはサーバの digest です。</span></div></section><div id="stamp" class="stamp done" role="status" aria-live="polite" hidden><span class="seal" aria-hidden="true">済</span><strong id="stamp-title"></strong></div><h2>承認を待つ原稿 <small id="waiting-count" class="muted"></small></h2><div id="waiting" class="card"></div><h2>承認の台帳 <small id="ledger-count" class="muted"></small></h2><div id="counts" class="controls"></div><div id="ledger" class="card"></div><section id="holds-box" hidden><h2>止めている原稿</h2><div id="holds" class="card"></div></section></main>
+<script>
+
+function el(tag,cls,text){var n=document.createElement(tag);
+  if(cls)n.className=cls;
+  if(text!==undefined && text!==null)n.textContent=String(text);
+  return n;
+}
+
+function clear(n){while(n.firstChild)n.removeChild(n.firstChild);
+}
+
+function present(v){return v!==undefined && v!==null;
+}
+
+function field(root,label,value,cls){if(!present(value))return;
+  var row=el('div','field'),l=el('div','label',label),v=el('div','value'+(cls?' '+cls:''),value);
+  row.append(l,v);
+  root.appendChild(row);
+}
+
+// 画面の文は道具の結果（THTH の CLI の --json）からだけ描く。会話の中の画面は CLI の手で、押した物は同じ書く道具の 2 段を通る。
+// 画面で押しても人が押した証明にはならない。確かめはサーバの digest と、Worker が結ぶ 1 段目と 2 段目。
+var remote=false;
+function data(result){var sc=result && result.structuredContent && typeof result.structuredContent==='object'?result.structuredContent:{};
+  if(typeof sc.command==='string'&&typeof sc.workspace==='string'&&Object.prototype.hasOwnProperty.call(sc,'output')){remote=true;
+    return sc.output&&typeof sc.output==='object'&&!Array.isArray(sc.output)?sc.output:{};
+  }
+  return sc;
+}
+
+var REQUEST_ID=/^[A-Za-z0-9_-]{43}~[a-z][a-z0-9-]{0,31}$/,waits=0;
+function waitFor(sc){var message=document.getElementById('message'),dots=document.getElementById('dots');
+  remote=true;
+  if(!REQUEST_ID.test(sc.request_id)||waits>=6){dots.hidden=true;
+    message.textContent='答えがまだ来ません。少し置いてから、もう一度頼んでください。';
+    return;
+  }
+  waits++;
+  dots.hidden=false;
+  message.textContent='THTH のサーバーの答えを待っています。';
+  var sec=Math.min(Math.max(Number(sc.retry_after_seconds)||20,5),60);
+  setTimeout(function(){ththBridge.call('thth_result',{request_id:sc.request_id}).then(function(r){window.ththRender(r||{});
+    },function(){dots.hidden=true;
+      message.textContent='答えを取り出せませんでした。';
+    });
+  },sec*1000);
+}
+
+var ACCOUNT=/^[A-Za-z0-9_.:+,-]{1,64}$/,FILE=/^(?![-/])(?!.*\\)(?!.*\/\/)(?!(?:.*\/)?\.\.?(?:\/|$))[^\u0000-\u001f\u007f]{1,300}$/;
+var CONFIRM=/^[A-Za-z0-9_-]{12,128}$/,WINDOW='-3d,+14d';
+var REASON={hold:'画面から止めた',revoke:'画面から取り消した',withdraw:'画面から出さないと決めた'};
+var LABEL={approve:'承認した',hold:'止めた',revoke:'取り消した',withdraw:'閉じた'};
+var state={account:null,requireGate:null,ledger:null,drafts:null,readOnly:false,card:null,last:null,asked:null};
+
+function holdUntil(){var t=new Date(Date.now()+7*864e5);
+  return t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
+}
+
+// 1 段目を呼ぶ（何も書かない）。答えが確定のカードになる。
+function first(command,account,file){if(state.readOnly||!ACCOUNT.test(account)||!FILE.test(file))return;
+  var args={account:account,files:[file]};
+  if(command==='hold'){args.until=holdUntil();args.reason=REASON.hold;}
+  if(command==='revoke'||command==='withdraw')args.reason=REASON[command];
+  state.asked={command:command,args:args};
+  state.last={stage:1,command:command};
+  say('THTH に中身を聞いています。');
+  ththBridge.call('thth_'+command,args).then(function(r){window.ththRender(r||{});},function(){say('呼び出しに失敗しました。');});
+}
+
+// 2 段目: 1 段目と同じ引数に、1 段目が返した確認の値を付ける（値は写すだけ・画面で作らない）。
+function second(){var card=state.card;
+  if(!card||!card.ready||state.readOnly)return;
+  var args=Object.assign({},card.args,{confirm:card.confirm});
+  state.last={stage:2,command:card.command};
+  document.getElementById('confirm').disabled=true;
+  say('確定しています。');
+  ththBridge.call('thth_'+card.command,args).then(function(r){window.ththRender(r||{});},function(){say('確定の呼び出しに失敗しました。');});
+}
+
+function say(text){document.getElementById('message').textContent=text||'';
+}
+
+// 読み直しは 1 本ずつ（VM は 1 回の同期で受けた頼みを順に行う）。
+function refresh(){if(!remote||!state.account||!ACCOUNT.test(state.account))return;
+  ththBridge.call('thth_approvals',{name:state.account}).then(function(r){window.ththRender(r||{});
+    return ththBridge.call('thth_schedule',{name:state.account,unapproved:true,window:WINDOW});
+  }).then(function(r){if(r)window.ththRender(r);});
+}
+
+function gateLine(){return 'この口座は、承認の確定に hub の承認の番号が要ります（台帳の require_gate）。会話の中のコネクタは hub に通れないので、ここでは押せません。'+
+  '手元で hub approve ask の番号を取り、thth approve --approval <番号> で確定してください。番号の要らない口座にするかは持ち主が決めます。';
+}
+
+function button(text,cls,fn,disabled){var b=el('button',cls||'',text);
+  b.disabled=!!disabled;
+  b.addEventListener('click',fn);
+  return b;
+}
+
+function rowOf(time,title,sub,badge,tail,i){var row=el('div','row');
+  row.style.animationDelay=(i*.04)+'s';
+  var t=el('div','mono');
+  if(typeof time==='string'){var m=time.match(/^(.*?)[T ](\d{2}:\d{2})(.*)$/);
+    if(m)t.append(el('div','hint',m[1]),el('div','time',m[2]));
+    else t.appendChild(el('div','time',time));
+  }else t.appendChild(el('div','time','—'));
+  var mid=el('div');
+  mid.appendChild(el('strong','',title));
+  if(sub)mid.appendChild(el('div','id mono',sub));
+  var end=el('div','tail');
+  if(badge)end.appendChild(el('span','badge',badge));
+  (tail||[]).forEach(function(n){end.appendChild(n);});
+  row.append(t,mid,end);
+  return row;
+}
+
+function draw(){document.getElementById('account').textContent=state.account||'';
+  var gate=document.getElementById('gate');
+  gate.hidden=state.requireGate!==true;
+  gate.textContent=state.requireGate===true?gateLine():'';
+  var ro=document.getElementById('readonly');
+  ro.hidden=!state.readOnly;
+  var canWrite=!state.readOnly;
+  var wait=document.getElementById('waiting');clear(wait);
+  var drafts=(state.drafts||[]).filter(function(x){return x&&typeof x==='object'&&x.status==='draft';});
+  document.getElementById('waiting-count').textContent=state.drafts?drafts.length+' 件':'';
+  drafts.forEach(function(x,i){var file=typeof x.path==='string'?x.path:null,acct=x.account||state.account,tail=[];
+    if(canWrite&&file&&FILE.test(file)&&typeof acct==='string'){
+      tail.push(button('承認へ','primary',function(){first('approve',acct,file);},state.requireGate===true));
+      tail.push(button('止める','',function(){first('hold',acct,file);}));
+      tail.push(button('出さない','',function(){first('withdraw',acct,file);}));
+    }
+    wait.appendChild(rowOf(x.publish_at,x.head||x.file||'',file,null,tail,i));
+  });
+  if(state.drafts&&!drafts.length)wait.appendChild(el('div','empty hint','承認を待つ原稿はありません（予約の窓 '+WINDOW+'）。'));
+  var done=document.getElementById('ledger');clear(done);
+  var ledger=state.ledger;
+  document.getElementById('ledger-count').textContent=ledger&&present(ledger.n)?ledger.n+' 件'+(ledger.items_more?'（新しい '+(ledger.items||[]).length+' 件を表示）':''):'';
+  var counts=document.getElementById('counts');clear(counts);
+  if(ledger&&ledger.counts&&typeof ledger.counts==='object')Object.keys(ledger.counts).forEach(function(k){counts.appendChild(el('span','badge',k+' '+ledger.counts[k]));});
+  ((ledger&&ledger.items)||[]).forEach(function(x,i){if(!x||typeof x!=='object')return;
+    var tail=[];
+    if(canWrite&&x.state==='approved'&&typeof x.file==='string'&&FILE.test(x.file)&&state.account)
+      tail.push(button('取り消し','',function(){first('revoke',state.account,x.file);}));
+    var sub=[x.by,x.gate,x.via].filter(present).join(' · ');
+    done.appendChild(rowOf(x.at,x.file||'',sub,x.state,tail,i));
+  });
+  var holds=document.getElementById('holds');clear(holds);
+  ((ledger&&ledger.holds)||[]).forEach(function(h,i){if(h&&typeof h==='object')holds.appendChild(rowOf(h.until,h.file||'',[h.reason,h.by].filter(present).join(' · '),'止め',[],i));});
+  document.getElementById('holds-box').hidden=!((ledger&&ledger.holds)||[]).length;
+  drawCard();
+  ththBridge.resize();
+}
+
+// 確定のカード: 押す前は静かに、宛先の口座 → 日時 → 本文の全文 → digest の頭 8 字の順（長い本文に押し出されない）。
+function drawCard(){var card=state.card,box=document.getElementById('card'),f=document.getElementById('card-fields');
+  box.hidden=!card;clear(f);
+  if(!card)return;
+  document.getElementById('card-title').textContent={approve:'この中身で承認しますか',hold:'この原稿を止めますか',revoke:'この承認を取り消しますか',withdraw:'この原稿を閉じますか'}[card.command]||'確定';
+  card.files.forEach(function(x){var part=el('div','part');
+    field(part,'宛先',x.account||card.account);
+    field(part,'日時',x.publish_at,'mono');
+    field(part,'原稿',x.file,'mono');
+    if(typeof x.text==='string'){var b=el('div','field');b.append(el('div','label','本文'),el('div','value bodytext',x.text));part.appendChild(b);}
+    field(part,'digest',typeof x.digest==='string'?x.digest.slice(0,8):null,'mono');
+    f.appendChild(part);
+  });
+  field(f,'理由',card.args.reason);
+  field(f,'期限',card.args.until,'mono');
+  var gate=document.getElementById('card-gate');
+  gate.hidden=!card.gate;
+  gate.textContent=card.gate?gateLine()+(card.gateNote?'（THTH: '+card.gateNote+'）':''):'';
+  var b=document.getElementById('confirm');
+  b.disabled=!card.ready||state.readOnly;
+  b.textContent={approve:'この中身で承認',hold:'止める',revoke:'取り消す',withdraw:'閉じる'}[card.command]||'確定';
+}
+
+function cardFrom(d){var command=typeof d.command==='string'?d.command:null;
+  if(!command||!Object.prototype.hasOwnProperty.call(LABEL,command)||typeof d.confirm!=='string'||!CONFIRM.test(d.confirm))return null;
+  var account=typeof d.account==='string'&&ACCOUNT.test(d.account)?d.account:null;
+  var files=Array.isArray(d.files)?d.files.map(function(x){return typeof x==='string'?{file:x}:x;}).filter(function(x){return x&&typeof x.file==='string'&&FILE.test(x.file);}):[];
+  if(!account||!files.length)return null;
+  // 2 段目の引数は 1 段目と同じにする（Worker が引数の hash で結ぶ）。画面が聞いた 1 段目なら、その引数をそのまま使う。
+  var args=state.asked&&state.asked.command===command?state.asked.args:{account:account,files:files.map(function(x){return x.file;})};
+  if(command!=='approve'){['reason','until','undo'].forEach(function(k){if(present(d[k]))args[k]=d[k];});}
+  var gate=command==='approve'&&d.gate_required===true;
+  return {command:command,account:account,files:files,confirm:d.confirm,args:args,gate:gate,
+          gateNote:typeof d.gate_note==='string'?d.gate_note:null,ready:!gate};
+}
+
+function stamp(command){var s=document.getElementById('stamp');
+  document.getElementById('stamp-title').textContent=LABEL[command]||'済んだ';
+  s.hidden=false;
+  state.card=null;state.asked=null;state.last=null;
+  draw();
+  refresh();
+}
+
+window.ththRender=function(result){var sc=result&&result.structuredContent;
+  if(sc&&typeof sc==='object'&&sc.status==='pending'&&typeof sc.request_id==='string'){waitFor(sc);return;}
+  document.getElementById('dots').hidden=true;
+  var d=data(result);
+  if(typeof d.error==='string'){
+    document.getElementById('stamp').hidden=true;
+    if(d.error==='writes_not_allowed'){state.readOnly=true;state.card=null;}
+    say('THTH の断り: '+d.error+(typeof d.next==='string'?'。'+d.next:''));
+    draw();return;
+  }
+  if(d.status==='confirm_required'){var card=cardFrom(d);
+    if(!card){say('確定に要る中身が揃っていません。何もしていません。');return;}
+    state.card=card;state.account=state.account||card.account;
+    document.getElementById('stamp').hidden=true;
+    say(card.gate?'':'中身を読んでから押してください。まだ何もしていません。');
+    draw();return;
+  }
+  if(d.report_type==='approvals'||(Array.isArray(d.items)&&Object.prototype.hasOwnProperty.call(d,'holds'))){
+    var first_=!state.account;
+    state.ledger=d;state.account=typeof d.account==='string'?d.account:state.account;
+    if(present(d.require_gate))state.requireGate=d.require_gate===true;
+    say('');draw();
+    if(first_&&state.drafts===null&&remote&&state.account&&ACCOUNT.test(state.account))
+      ththBridge.call('thth_schedule',{name:state.account,unapproved:true,window:WINDOW}).then(function(r){window.ththRender(r||{});});
+    return;
+  }
+  if(d.report_type==='schedule'){state.drafts=Array.isArray(d.items)?d.items:[];draw();return;}
+  if(result.isError){say('THTH が断りました。'+(typeof d.reason==='string'?' '+d.reason:''));return;}
+  if(state.last&&state.last.stage===2){stamp(state.last.command);return;}
+  if(d.approved===true){stamp('approve');return;}
+  say('表示できる結果が不足しています。');
+};
+
+document.getElementById('confirm').addEventListener('click',second);
+document.getElementById('cancel').addEventListener('click',function(){state.card=null;state.asked=null;state.last=null;say('やめました。何もしていません。');draw();});
+
+/* thth-bridge:begin */
+(function () {
+  var nextId = 1, pending = Object.create(null);
+
+  function send(message) { window.parent.postMessage(Object.assign({jsonrpc:"2.0"}, message), "*");
+  }
+
+  function request(method, params) { return new Promise(function(resolve,reject) { var id=nextId++;
+      pending[id]={resolve:resolve,reject:reject};
+      send({id:id,method:method,params:params});
+    });
+  }
+
+  function resize() { send({method:"ui/notifications/size-changed",params:{width:document.body.scrollWidth,height:Math.ceil(document.body.getBoundingClientRect().height)}
+    });
+  }
+
+  window.ththBridge = {call:function(name,args){return request("tools/call",{name:name,arguments:args});
+    },resize:resize};
+
+  window.addEventListener("message",function(event) {
+    if(event.source !== window.parent) return;
+
+    var m=event.data;
+    if(!m || m.jsonrpc!=="2.0") return;
+
+    if(m.id != null && pending[m.id] && !m.method) {var p=pending[m.id];
+      delete pending[m.id];
+      if(m.error) p.reject(m.error);
+      else p.resolve(m.result);
+      return;
+    }
+
+    if(m.method==="ui/notifications/tool-input" && window.ththInput) window.ththInput(m.params || {});
+
+    if(m.method==="ui/notifications/tool-result" && window.ththRender) window.ththRender(m.params || {});
+
+  });
+
+  request("ui/initialize",{appInfo:{name:"thth-ui",version:"0.1.0"},appCapabilities:{},protocolVersion:"2026-01-26"}).then(function(){send({method:"ui/notifications/initialized"});
+    resize();
+  },function(){document.getElementById("message").textContent="host とつながりませんでした。";
+  });
+
+  if(window.ResizeObserver) new ResizeObserver(resize).observe(document.documentElement);
+
+})();
+
+/* thth-bridge:end */
+</script>
+</body>
+</html>

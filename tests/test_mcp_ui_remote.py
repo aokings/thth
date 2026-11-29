@@ -1,7 +1,8 @@
 """画面をリモート MCP（thth.me/mcp）に載せる部品の柵（段取り 11/30）。
 
 - `callback/src/mcp-ui.js` は `tools/render_mcp_ui.py` が mcp/ui の表と HTML から作る生成物。1 字でもずれたら赤。
-- 載せるのは `remote_tools` のある画面だけ（queue と thth_board・numbers と thth_analytics_report／thth_morning）。
+- 載せるのは `remote_tools` のある画面だけ（queue と thth_board・numbers と thth_analytics_report／thth_morning・
+  approvals と thth_approvals／thth_approve）。
 - 画面はリモートの包み（{command, rc, output, workspace}）を開き、pending は thth_result で待ち、下見の道具の無いリモートでは「開く」を出さない。
 """
 from __future__ import annotations
@@ -29,11 +30,12 @@ def test_生成物が表とHTMLに合う():
     assert r.returncode == 0, r.stderr
 
 
-def test_載せるのはqueueとnumbersだけ():
+def test_載せるのはqueueとnumbersとapprovalsだけ():
     text = _render()
     body = json.loads(text.split("export default ", 1)[1].rstrip().rstrip(";"))
     assert [(s["id"], s["tools"]) for s in body["screens"]] == [
-        ("queue", ["thth_board"]), ("numbers", ["thth_analytics_report", "thth_morning"])]
+        ("queue", ["thth_board"]), ("numbers", ["thth_analytics_report", "thth_morning"]),
+        ("approvals", ["thth_approvals", "thth_approve"])]
     assert body["mimeType"] == "text/html;profile=mcp-app"
 
 
@@ -46,15 +48,20 @@ def test_画面はリモートの包みとpendingを扱う():
     assert "waits>=6" in html  # 待つのは 6 回まで
 
 
-def test_remote_toolsはリモートの読む道具だけ():
-    """画面を付けるのは、リモートにある・書かない道具だけ（書く道具に画面を付けるのは承認の画面を作るとき）。"""
+def test_remote_toolsはリモートの読む道具だけ_書く道具は承認の画面のthth_approveだけ():
+    """画面を付けるのは、リモートにある・書かない道具だけ。例外は承認の画面の thth_approve（1 段目の答えを確定のカードに
+    描く・masaru 11/29 夜「内でいいよ」・設計_承認の画面 §9）。"""
     with open(os.path.join(ROOT, "mcp", "ui", "catalog.json"), encoding="utf-8") as f:
         catalog = json.load(f)
     with open(os.path.join(ROOT, "callback", "src", "mcp-tools.js"), encoding="utf-8") as f:
         tools = json.loads(f.read().split("export default ", 1)[1].rstrip().rstrip(";"))["tools"]
     reads = {t["name"] for t in tools if t["writes"] is False}
+    writes = {t["name"] for t in tools if t["writes"] is True}
     for screen in catalog["screens"]:
         for name in screen.get("remote_tools") or []:
+            if (screen["id"], name) == ("approvals", "thth_approve"):
+                assert name in writes
+                continue
             assert name in reads, (screen["id"], name)
 
 
