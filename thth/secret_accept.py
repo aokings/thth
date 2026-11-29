@@ -68,6 +68,9 @@ KINDS = {
                         "checked": "はてなで access token を取り、主体の台帳のはてな ID と照合"},
     "shop-token": {"fields": ("token",), "target": "店（BASE・STORES・Square・Shopify の固定の鍵）",
                    "owner_only": False, "checked": "店で鍵を確かめ、今の鍵の店と照合"},
+    "base-token": {"fields": ("token", "expires_on"), "target": "店（BASE・2 つ目の欄に鍵の期限の日 YYYY-MM-DD）",
+                   "owner_only": False,
+                   "checked": "店で鍵を確かめ、今の鍵の店と照合。期限の日は形と今日より前でないかだけ"},
     "shop-client": {"fields": ("client_id", "client_secret"), "target": "店（Shopify の client・スマレジ）",
                     "owner_only": False, "checked": "店で鍵を確かめ、今の鍵の店と照合"},
     "thth-login-key": {"fields": ("key",), "target": "thth.me（Mac の鍵）", "owner_only": True,
@@ -184,14 +187,15 @@ def _check_target(kind, target):
         if (p.get("kind") == "wordpress") != (kind == "wordpress-app-password"):
             raise Refused("wrong_kind")
         return p
-    if kind in ("shop-token", "shop-client"):
+    if kind in ("shop-token", "shop-client", "base-token"):
         from .shop import ledger
         from .shop.wire import StoreRefused
         try:
             cfg = ledger.load(target)
         except (StoreRefused, ValueError, OSError):
             raise Refused("target_unknown") from None
-        if cfg.get("kind") not in (SHOP_TOKEN_KINDS if kind == "shop-token" else SHOP_CLIENT_KINDS):
+        allowed = {"shop-token": SHOP_TOKEN_KINDS, "shop-client": SHOP_CLIENT_KINDS, "base-token": ("base",)}[kind]
+        if cfg.get("kind") not in allowed:
             raise Refused("wrong_kind")
         return cfg
     raise Refused("target_unknown")
@@ -222,6 +226,10 @@ def _call(kind, target, values, cfg, *, by, expires, sink):
         return principal_cli.run_auth_hatena_stdin(target, by=by, force=True, consumer=kind == "hatena-consumer",
                                                    read_stdin=lambda: lines.pop(0) if lines else "",
                                                    out=sink.out_line, err=sink.err_line), None
+    if kind == "base-token":
+        # 期限の日は欄の 2 つ目（家の表の命令は固定で `--expires` を差し込めない・monban のレビュー 11/29 の 2）。
+        values, expires = values[:1], values[1]
+        kind = "shop-token"
     if kind in ("shop-token", "shop-client"):
         from .shop import cli as shop_cli
         from .shop.wire import StoreRefused
@@ -256,7 +264,7 @@ def _key_paths(kind, cfg) -> tuple:
     if not isinstance(cfg, dict):
         return ()
     if kind in ("account-token", "bluesky-app-password", "wordpress-app-password", "hatena-verifier",
-                "shop-token", "shop-client"):
+                "shop-token", "shop-client", "base-token"):
         return tuple(p for p in (cfg.get("token"),) if isinstance(p, str) and p)
     if kind == "hatena-consumer":
         return tuple(p for p in (cfg.get("consumer"), cfg.get("token")) if isinstance(p, str) and p)
@@ -299,8 +307,16 @@ def accept(kind, target, *, by, expires=None, stdin_bytes=None) -> str:
         stdin_bytes = stream.read(STDIN_MAX + 1) if stream is not None else sys.stdin.read(STDIN_MAX + 1).encode()
     values = read_values(stdin_bytes, len(spec["fields"]))
     del stdin_bytes
+    if kind == "base-token":
+        # 期限の日は秘密でない。形と過去の日をここで断る（欄の誤りなので invalid_input）。
+        from .shop import cli as shop_cli
+        from .shop import ledger
+        day = ledger.parse_day(values[1])
+        if day is None or day < shop_cli._today():
+            raise Refused("invalid_input")
+        values = [values[0], day.isoformat()]
     from . import redact
-    for value in values:
+    for value in (values[:1] if kind == "base-token" else values):
         redact.register_secret(value)
     sink = _Sink()
     out, err = io.StringIO(), io.StringIO()
@@ -382,7 +398,8 @@ def register(sub) -> None:
     p_accept.add_argument("kind", choices=sorted(KINDS))
     p_accept.add_argument("target", metavar="受付", help="置き場の名前（口座・主体・店・threads・thth.me）")
     p_accept.add_argument("--by", required=True)
-    p_accept.add_argument("--expires", default=None, metavar="YYYY-MM-DD", help="shop-token の BASE だけ: 鍵の期限の日")
+    p_accept.add_argument("--expires", default=None, metavar="YYYY-MM-DD",
+                          help="shop-token の BASE だけ: 鍵の期限の日（表の命令から打つなら base-token の 2 つ目の欄）")
     p_accept.set_defaults(func=cmd_accept)
     p_kinds = verbs.add_parser("kinds", help="受ける種類・欄・終了コードの表（家の係の表を書くため・値は出さない）")
     p_kinds.add_argument("--json", action="store_true")

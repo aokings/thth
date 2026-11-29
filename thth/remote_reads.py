@@ -108,7 +108,9 @@ def _prune(value, drop, list_max, dropped, depth=None, at=0, keep=None, collapse
                         inner["_depth_cut"] = cut
                     out[key] = inner
                     continue
-                out["_depth_cut"] = out.get("_depth_cut", 0) + 1
+                # 元の答えに数でない `_depth_cut` の欄があっても落ちない（監査 6.0.3 の範囲の外の気づき）。
+                before = out.get("_depth_cut")
+                out["_depth_cut"] = (before if type(before) is int else 0) + 1
                 continue
             if isinstance(item, list):
                 floor = keep.get(key, 0)

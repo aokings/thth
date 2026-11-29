@@ -50,7 +50,8 @@ TIGHTER_WHEN_LARGER = frozenset(("burst_minutes", "hold_minutes", "min_interval_
 MIN_INTERVAL_MAX = 168
 REASONS = frozenset(("invalid_setting", "settings_loosen_requires_owner", "schedule_unavailable",
                      "ledger_unavailable", "settings_unavailable", "invalid_handle",
-                     "handle_locked_by_token", "invalid_user_id", "user_id_locked_by_token"))
+                     "handle_locked_by_token", "invalid_user_id", "user_id_locked_by_token",
+                     "invalid_username"))
 
 
 class SettingsError(ValueError):
@@ -427,6 +428,52 @@ def change_user_id(account, value, *, by) -> dict:
     return {"account": account, "key": "user_id", "before": before, "after": after, "changed": True}
 
 
+USERNAME_RE = re.compile(r"[A-Za-z0-9._]{1,64}")
+
+
+def change_username(account, value, *, by) -> dict:
+    """台帳の `username`（カードの名札に出す名前）を置く・外す（**運営者の CLI だけ**・運用 #9880・11/29）。
+
+    IG の台帳の handle は数字の利用者の id のことがあり、ストーリーのカードの名札は `username` を先に読む
+    （`story._label`）。以前は `account set` が username を受けず、JSON を手で書いた（11/26 kopicha-ig）。
+
+    名札に出すだけで、取り違え防止の照合には使わない（照合は handle と user_id）ので、**トークンがあっても
+    変えられる**。数字だけの名前は名札に使われないので断る。`-` で外す。MCP・遠くの道からは変えられない
+    （`KEYS` に無いので `change()` が断る）。
+    """
+    admin_log.actor(by)
+    if not accounts.name_is_safe(account):
+        raise SettingsError("invalid_setting")
+    text = str(value or "").strip().lstrip("@")
+    after = None if text == "-" else text
+    if after is not None and (not USERNAME_RE.fullmatch(after) or after.isdigit()):
+        raise SettingsError("invalid_username")
+    cfg = accounts.load_account(account)
+    before = cfg.get("username") or None
+    if before == after:
+        return {"account": account, "key": "username", "before": before, "after": after, "changed": False}
+    path = _ledger_path(account)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SettingsError("ledger_unavailable") from exc
+    if not isinstance(raw, dict):
+        raise SettingsError("ledger_unavailable")
+    original = json.loads(json.dumps(raw))
+    if after is None:
+        raw.pop("username", None)
+    else:
+        raw["username"] = after
+    secrets_fs.atomic_write_json(str(path), raw)
+    try:
+        accounts.load_account(account)
+    except accounts.AccountError:
+        secrets_fs.atomic_write_json(str(path), original)
+        raise SettingsError("invalid_username") from None
+    admin_log.append("settings_set", account, cfg, by=by, via="cli", diff={"username": [before, after]})
+    return {"account": account, "key": "username", "before": before, "after": after, "changed": True}
+
+
 def status(account, *, now=None, table=False) -> dict:
     """安全装置の数値・止まっているか・今日の公開数/削除数（読むだけ）。
 
@@ -547,6 +594,7 @@ def cmd_set(args) -> int:
         pairs = _pairs(rest)
         results = [change_handle(args.name, value, by=args.by) if key == "handle"
                    else change_user_id(args.name, value, by=args.by) if key == "user_id"
+                   else change_username(args.name, value, by=args.by) if key == "username"
                    else change_scheduled(args.name, value, by=args.by) if key == "scheduled"
                    else change_stock_daily_min(args.name, value, by=args.by) if key == STOCK_DAILY_MIN_KEY
                    else change_instagram_linked(args.name, value, by=args.by) if key == INSTAGRAM_LINKED_KEY
@@ -554,7 +602,7 @@ def cmd_set(args) -> int:
     except SettingsError as exc:
         reason = str(exc) if str(exc) in REASONS else "invalid_setting"
         if reason == "invalid_setting":
-            reason += (f": 名前は {'・'.join(KEYS)}・handle・user_id（- で外す）・scheduled（true／false）・"
+            reason += (f": 名前は {'・'.join(KEYS)}・handle・user_id（- で外す）・username（名札・- で外す）・scheduled（true／false）・"
                        f"{STOCK_DAILY_MIN_KEY}（1 日の本数・- で外す）・"
                        f"{INSTAGRAM_LINKED_KEY}（true／false・Threads の口座だけ）"
                        "（burst は `burst <件数> <分>` でも）・柵の行の id（"
@@ -564,6 +612,8 @@ def cmd_set(args) -> int:
         elif reason == "schedule_unavailable" and any(k == "scheduled" for k, _ in pairs):
             reason += (f": {args.name} は猶予（hold_minutes）が 1 以上なので timer から外しません。"
                        f"先に thth account set {args.name} hold_minutes 0 --by <名前>")
+        elif reason == "invalid_username":
+            reason += ": username は英数字と `.`・`_` だけ（64 字まで・数字だけは名札に使えない・先頭の @ は外す・- で外す）"
         elif reason == "invalid_user_id":
             reason += ": user_id は英数字と `:`・`.`・`_`・`-` だけ（128 字まで・- で外す）"
         elif reason == "user_id_locked_by_token":

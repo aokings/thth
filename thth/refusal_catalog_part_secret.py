@@ -65,6 +65,11 @@ ENTRIES = {
         "媒体の me が返す番号（Bluesky は did）をそのまま入れてください。外すなら - を入れます。",
         "thth account set <口座> user_id <番号> --by <名前>",
         "番号は thth token set が置いたときに自分で書くので、手で入れるのは直すときだけで足ります。"),
+    "invalid_username": _entry(
+        "username に使えない字があるか、数字だけです（英数字と .・_ だけ、64 字まで）。",
+        "媒体の画面に出る @ の後ろの名前を入れてください（数字の利用者の id は名札に使えません）。外すなら - を入れます。",
+        "thth account set <口座> username <名前> --by <名前>",
+        "username はカードの名札に出すだけなので、トークンがあっても直せます。"),
     "user_id_locked_by_token": _entry(
         "トークンのある口座なので、user_id を変えません（取り違え防止の照合の片側です）。",
         "変えるなら、thth token revoke <口座> --by <名前> でトークンを外してから user_id を直し、入れ直してください。",
