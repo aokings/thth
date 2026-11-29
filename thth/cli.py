@@ -6110,6 +6110,9 @@ def _entry(argv=None) -> int:
     from . import remote as _remote
     try:
         passed = _remote.passthrough(argv)
+        if passed is None:
+            # 段 T1: `thth --lane <レーン> hub …` は鍵で VM の hub へ（`remote.part_passthrough`）。
+            passed = _remote.part_passthrough(argv)
     except _remote.RemoteError as exc:
         passed = _remote._fail(exc.code)
     if passed is not None:
