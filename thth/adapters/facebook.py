@@ -259,6 +259,10 @@ class AdapterError(base.AdapterError):
         self.code = code
 
 
+class PostGone(AdapterError, base.PostGone):
+    """Meta が id を「無い」と答えた（code 100・subcode 33）。`base.PostGone` として採取が間を空ける。"""
+
+
 def intent_error(manifest):
     """要求を 1 本も出す前に、この添付が Facebook ページに載るかだけを答える。
 
@@ -506,11 +510,39 @@ class FacebookAdapter(base.Adapter):
         user_msg = self._user_msg(err)
         return f"{message}（{user_msg}）" if user_msg and user_msg not in message else message
 
-    def _fail(self, what: str, error: urllib.error.HTTPError, permission: str | None):
-        """HTTPError を口の言葉に直す。権限系は `PermissionMissing`。"""
+    # 口座そのもの（ページ・IG の口座・鍵）を指す道の頭。ここへの読みの subcode 33 は「投稿が無い」でなく
+    # 「口座ごと見えない」（ページの役が外れた・IG がページから外れた。`permission_watch` の注記）なので、
+    # `PostGone` にせず今までどおり権限の判定へ回す（監査 6.0.2 の危ない 2）。
+    _ACCOUNT_PATH_HEADS = frozenset({"me", "debug_token", "creator_marketplace"})
+
+    def _is_post_path(self, path: str) -> bool:
+        """道の頭が投稿・コメントなど個々の物の id か（口座の id・`/me` などは偽）。"""
+        head = str(path or "").strip("/").split("/", 1)[0].split("?", 1)[0]
+        if not head or head in self._ACCOUNT_PATH_HEADS:
+            return False
+        accounts = {str(getattr(self, "page_id", "") or ""), str(getattr(self, "ig_user_id", "") or "")}
+        return head not in (accounts - {""})
+
+    def _fail(self, what: str, error: urllib.error.HTTPError, permission: str | None, *,
+              gone_ok: bool = False):
+        """HTTPError を口の言葉に直す。権限系は `PermissionMissing`。
+
+        `gone_ok` は個々の投稿・コメントの id への読みのときだけ真（`_get` が道から決める）。"""
         err = graph_error(error)
         message = self._scrub(str(err.get("message") or error.reason or ""))[:170]
         code = err.get("code")
+        # **権限の判定より先に見る**（11/29 kopicha-ig）。subcode 33 の文面には「missing permissions」が
+        # 入り、(#10) Not enough viewers は code 10（権限系の表にある）で来る。どちらも鍵の欠けではない。
+        if gone_ok and code == 100 and err.get("error_subcode") == 33:
+            return PostGone(f"{what}: post_missing: Meta はこの id を「無い」と答えました（HTTP {error.code}・"
+                            "消えた・期限の切れたストーリーズ・この鍵から見えない、のどれか。Meta の答えだけでは"
+                            "決まりません）。この id だけなら鍵は関係ありません。ほかの投稿もみな同じなら、"
+                            "鍵から口座が見えているか（ページの役・IG とページのつながり）を見てください",
+                            failure="definite", http_status=error.code, code=code)
+        if code == 10 and "not enough viewers" in message.lower():
+            return AdapterError(f"{what}: not_enough_viewers: 見た人がまだ少ないので Meta が数を出しません"
+                                "（HTTP 400・code 10）。権限の欠けではありません。見た人が増えると出ます",
+                                failure="definite", http_status=error.code, code=code)
         if permission and error.code < 500 and is_permission_error(err):
             return self._denied(permission, err, f"HTTP {error.code} {message}".strip())
         if code == _INVALID_TOKEN_CODE:
@@ -528,7 +560,7 @@ class FacebookAdapter(base.Adapter):
         try:
             body = self._request("GET", path, params=params)
         except urllib.error.HTTPError as e:
-            raise self._fail(what, e, permission) from None
+            raise self._fail(what, e, permission, gone_ok=self._is_post_path(path)) from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             # **確かめられなかった**（権限の有無については何も判っていない）。
             raise AdapterError(f"{what}: {self._scrub(e)}", failure="network") from None

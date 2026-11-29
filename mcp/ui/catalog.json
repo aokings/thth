@@ -258,7 +258,10 @@
           }
         }
       ],
-      "remote_tools": []
+      "remote_tools": [
+        "thth_analytics_report",
+        "thth_morning"
+      ]
     }
   ]
 }

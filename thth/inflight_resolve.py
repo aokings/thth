@@ -444,6 +444,7 @@ def record_published(account_name: str, account_cfg: dict, state_dir: str, recor
                    approved_fingerprint=expected, reply_to=reply_to,
                    resolved_from=resolved_from,
                    attachment_kinds=media_mod.attachment_kinds(manifest),
+                   story=media_mod.is_story(manifest),
                    # 投稿の目的（設計 3.6.0 §A）。公開したときの原稿の front-matter から。
                    goal=goals_mod.goal_of(qf), goal_change=goals_mod.change(qf),
                    seeds=fm.get("seeds"),  # 段 12 の 1
