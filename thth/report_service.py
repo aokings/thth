@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
+import re
 import os
 from pathlib import Path
 import stat
@@ -33,14 +34,24 @@ class ReportContext:
     # Diagnostic-only original scope. Not authority and not an equality binding:
     # A stopping must not invalidate an otherwise unchanged B job capability.
     excluded_accounts: Mapping[str, str | None] = field(default_factory=dict, compare=False, repr=False)
+    # 鍵が結び付く括り（括りの段 2）。None は書いていない古い鍵＝口座の台帳のある括りで動く。
+    workspace: str | None = None
+    # 鍵の持ち主のレーン（括りの段 3）。括りと一緒に書かれた鍵だけが、括り全体を読む通り道に入れる。
+    lane: str | None = None
 
     def __post_init__(self):
         if self.scope not in ("user", "admin") or not isinstance(self.allowed_accounts, Mapping):
+            raise ReportServiceError("invalid_context")
+        if self.workspace is not None and (not isinstance(self.workspace, str)
+                                           or not accounts.WS_NAME.match(self.workspace)):
             raise ReportServiceError("invalid_context")
         from .relay import PERSON
         if (type(self.writes) is not bool or self.writes and (self.scope != 'user'
                 or not isinstance(self.actor, str) or not PERSON.fullmatch(self.actor))
                 or self.actor is not None and (not isinstance(self.actor, str) or not PERSON.fullmatch(self.actor))):
+            raise ReportServiceError("invalid_context")
+        if self.lane is not None and (self.workspace is None or not isinstance(self.lane, str)
+                                      or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,80}", self.lane)):
             raise ReportServiceError("invalid_context")
         allowed = dict(self.allowed_accounts)
         for account, project in allowed.items():
@@ -765,7 +776,7 @@ def _credential_unchanged(context):
     from datetime import datetime,timezone
     if not context.credentials_path or not context.credential_digest:raise ReportServiceError('invalid_context')
     root,credentials=load_credentials(Path(context.credentials_path))
-    if Path(root).resolve()!=Path(accounts.thth_root()).resolve():raise ReportServiceError('invalid_context')
+    if Path(root).resolve()!=Path(accounts.common_root()).resolve():raise ReportServiceError('invalid_context')
     found=next((item[3] for item in credentials if item[0]==context.credential_digest and not item[2] and datetime.now(timezone.utc)<item[1]),None)
     if found!=context:raise ReportServiceError('credential_changed')
 
@@ -810,7 +821,7 @@ def execute_admin_write(context,request):
         from datetime import datetime,timezone
         if not context.credentials_path or not context.credential_digest:raise ReportServiceError('invalid_context')
         root,credentials=load_credentials(Path(context.credentials_path))
-        if Path(root).resolve()!=Path(accounts.thth_root()).resolve():raise ReportServiceError('invalid_context')
+        if Path(root).resolve()!=Path(accounts.common_root()).resolve():raise ReportServiceError('invalid_context')
         found=next((item[3] for item in credentials if item[0]==context.credential_digest and not item[2] and datetime.now(timezone.utc)<item[1]),None)
         if found!=context:raise ReportServiceError('credential_changed')
     try:

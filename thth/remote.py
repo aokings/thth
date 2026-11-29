@@ -47,8 +47,41 @@ class RemoteError(Exception):
         self.days_left = days_left
 
 
+LANE_ENV = "THTH_LANE"
+# レーンの鍵のファイルの名前（`<repo>` か `<repo>-<レーン>`。hub の名乗りのファイルと同じ付け方・括りの段 2）。
+LANE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,80}\Z")
+CONNECTOR_LANE = "connector-"   # コネクタの同意の頁だけが付けるレーンの名の頭（server_passthrough.CONNECTOR_LANE と同じ）
+# 括りの名（`accounts.WS_NAME` と同じ形）。
+WORKSPACE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
+
+
+def lanes_dir() -> str:
+    return os.path.expanduser("~/.config/thth/lanes")
+
+
+def current_lane() -> str | None:
+    """`thth --lane <レーン> …` か環境変数 `THTH_LANE`。形が違えば `lane_invalid`。"""
+    lane = os.environ.get(LANE_ENV)
+    if not lane:
+        return None
+    if not LANE_NAME.fullmatch(lane):
+        raise RemoteError("lane_invalid", rc=2)
+    return lane
+
+
 def config_path() -> str:
-    return os.environ.get("THTH_REMOTE_CONFIG") or os.path.expanduser("~/.config/thth/remote.json")
+    """鍵のファイル。`THTH_REMOTE_CONFIG` → レーンの鍵 `~/.config/thth/lanes/<レーン>.json` → `remote.json`。
+
+    レーンを名指ししたときは、そのレーンのファイルだけを見る（無ければ `not_logged_in`。ほかのレーンや
+    `remote.json` へ黙って倒さない）。名指しが無ければ今までどおり `remote.json`（括りの設計 §4.1・§4.2）。
+    """
+    explicit = os.environ.get("THTH_REMOTE_CONFIG")
+    if explicit:
+        return explicit
+    lane = current_lane()
+    if lane:
+        return os.path.join(lanes_dir(), lane + ".json")
+    return os.path.expanduser("~/.config/thth/remote.json")
 
 
 def configured() -> bool:
@@ -74,7 +107,14 @@ def load():
         url = httpsafe.validated_url(data.get("url") or DEFAULT_URL, base=True)
     except httpsafe.EndpointRejected:
         raise RemoteError("remote_config_invalid", rc=2) from None
-    return {"url": url, "key": data["key"]}
+    out = {"url": url, "key": data["key"]}
+    workspace = data.get("workspace")
+    if workspace is not None:
+        # レーンの鍵（括りの段 2）: 頼みを括りの束に置くための括りの名（形が違えば鍵のファイルごと読めない）。
+        if not isinstance(workspace, str) or not WORKSPACE_NAME.fullmatch(workspace):
+            raise RemoteError("remote_config_invalid", rc=2)
+        out["workspace"] = workspace
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -96,7 +136,32 @@ def _fail(code, message=None) -> int:
                         door="remote")
 
 
+def _with_lane(value: dict) -> dict:
+    """レーンの鍵のファイルには、どのレーンの物かを控える（値は鍵の外・括りの段 2）。"""
+    lane = current_lane()
+    return {**value, "lane": lane} if lane else value
+
+
+def _take_lane(args) -> int | None:
+    """`login`・`logout` の `--lane` を、この process のレーンにする。形が違えば断る。"""
+    lane = getattr(args, "lane", None)
+    if lane is None:
+        return None
+    if not LANE_NAME.fullmatch(lane):
+        return _fail("lane_invalid")
+    os.environ[LANE_ENV] = lane
+    return None
+
+
 def cmd_login(args) -> int:
+    refused = _take_lane(args)
+    if refused is not None:
+        return refused
+    lane = current_lane()
+    if lane is not None and lane.startswith(CONNECTOR_LANE):
+        # `connector-` はコネクタ（段 K）の同意の頁だけが付ける頭。VM はこの頭のレーンの鍵に、名前とパスを `--` のあとに
+        # だけ受ける（server_passthrough の strict）。手元の CLI は `--` を挟まないので、ここで受け取ると原稿を取る命令が通らない。
+        return _fail("lane_reserved", f"レーンの名 {lane} の頭 `{CONNECTOR_LANE}` は AI のコネクタ用です")
     if getattr(args, "key", None):
         # 値は読まずに捨てる（控えない・表示しない）。
         return _fail("key_in_argument", "鍵を引数で渡すと shell の履歴に残ります。"
@@ -106,7 +171,13 @@ def cmd_login(args) -> int:
         url = httpsafe.validated_url(args.url or DEFAULT_URL, base=True)
     except httpsafe.EndpointRejected:
         return _fail("invalid_url", "https:// で始まる URL を指定してください")
+    workspace = getattr(args, "workspace", None)
+    if workspace is not None and (current_lane() is None or not WORKSPACE_NAME.fullmatch(workspace)):
+        return _fail("workspace_name_invalid", "`--workspace <括り>` は `--lane <レーン>` と一緒に、括りの名の形で付けてください")
     if not args.stdin and not getattr(args, "paste", False):
+        if current_lane() is not None:
+            return _browser_login(url, open_browser=not getattr(args, "no_browser", False),
+                                  lane=current_lane(), workspace=workspace)
         return _browser_login(url, open_browser=not getattr(args, "no_browser", False))
     if args.stdin:
         key = sys.stdin.readline().strip()
@@ -124,7 +195,7 @@ def cmd_login(args) -> int:
         return _fail("invalid_key_format", "鍵の形ではありません（英数字と - _ の 16 字以上）。" + LOGIN_NEXT)
     path = config_path()
     try:
-        secrets_fs.atomic_write_json(path, {"url": url, "key": key}, mode=0o600, dir_mode=0o700)
+        secrets_fs.atomic_write_json(path, _with_lane({"url": url, "key": key}), mode=0o600, dir_mode=0o700)
     except OSError as exc:
         return _fail("remote_config_unwritable", f"{path}（{exc.strerror or type(exc).__name__}）")
     print(f"保存しました: {path}（{url}）")
@@ -164,14 +235,22 @@ def _sha256(text) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _browser_login(url, *, open_browser=True) -> int:
-    """ブラウザ式の `thth login`（設計 3.14.2 §2）。鍵は受け取ったらすぐ伏せる対象に入れ、画面には出さない。"""
+def _browser_login(url, *, open_browser=True, lane=None, workspace=None) -> int:
+    """ブラウザ式の `thth login`（設計 3.14.2 §2）。鍵は受け取ったらすぐ伏せる対象に入れ、画面には出さない。
+
+    `lane` があればレーンの鍵（括りの段 2）: start に括りとレーンの名（秘密でない）を足し、ブラウザでは持ち主の名前と
+    持ち主の secret で許す。鍵を受け取ったあと、VM が鍵を作ったか（作らなければ理由）を待ち、確かめの頼みを 1 回打つ。
+    """
     raw = "".join(secrets.choice(LOGIN_ALPHABET) for _ in range(8))
     code = raw[:4] + "-" + raw[4:]
     poll_token = secrets.token_urlsafe(32)  # 43 字（URL を見た人が鍵を取れないように poll は別の token で守る）
     redact.register_secret(poll_token)
-    status, value = _login_exchange("POST", url + "/api/v1/login/start", {},
-                                    {"code_hash": _sha256(code), "poll_token_hash": _sha256(poll_token)})
+    payload = {"code_hash": _sha256(code), "poll_token_hash": _sha256(poll_token)}
+    if lane is not None:
+        payload["lane"] = lane
+        if workspace is not None:
+            payload["workspace"] = workspace
+    status, value = _login_exchange("POST", url + "/api/v1/login/start", {}, payload)
     if status is None:
         return _fail("remote_unavailable", "thth.me に届きませんでした。網を確かめてもう一度"
                      "（鍵が手元にあれば `thth login --stdin` でも入れられます）")
@@ -186,7 +265,11 @@ def _browser_login(url, *, open_browser=True) -> int:
         print("（上の URL をブラウザで開いてください）", flush=True)
     else:
         print("（ブラウザが開かなければ上の URL を開いてください）", flush=True)
-    print("待っています…（口座名と口座の secret を入れて「この機械に鍵を渡す」を押す）", flush=True)
+    if lane is not None:
+        print(f"待っています…（レーン {lane}・括り {workspace or '持ち主の括り（1 つのとき）'}。"
+              "持ち主の名前と持ち主の secret を入れて「許可する」を押す）", flush=True)
+    else:
+        print("待っています…（口座名と口座の secret を入れて「この機械に鍵を渡す」を押す）", flush=True)
     deadline = _clock() + LOGIN_MAX_SECONDS
     target = url + "/api/v1/login/poll/" + code
     try:
@@ -208,12 +291,17 @@ def _browser_login(url, *, open_browser=True) -> int:
     key, account = value.get("key"), value.get("account")
     if isinstance(key, str):
         redact.register_secret(key)
+    if lane is not None:
+        if not isinstance(key, str) or not KEY.fullmatch(key):
+            return _fail("login_failed", "thth.me の答えが鍵の形ではありません。`thth login --lane` をやり直してください")
+        return _lane_login_finish(url, code, poll_token, key, lane, workspace, value.get("owner"))
     if not isinstance(key, str) or not KEY.fullmatch(key) or not isinstance(account, str) \
             or not ACCOUNT_NAME.fullmatch(account):
         return _fail("login_failed", "thth.me の答えが鍵の形ではありません。`thth login` をやり直してください")
     path = config_path()
     try:
-        secrets_fs.atomic_write_json(path, {"url": url, "key": key, "account": account}, mode=0o600, dir_mode=0o700)
+        secrets_fs.atomic_write_json(path, _with_lane({"url": url, "key": key, "account": account}),
+                                     mode=0o600, dir_mode=0o700)
     except OSError as exc:
         return _fail("remote_config_unwritable", f"{path}（{exc.strerror or type(exc).__name__}）")
     print(f"保存しました: {path}（{account}）")
@@ -221,8 +309,119 @@ def _browser_login(url, *, open_browser=True) -> int:
     return 0
 
 
-def cmd_logout(args) -> int:
+LANE_OUTCOME_SECONDS = 120   # VM が sync で鍵を作るまで待つ最長（常駐は 10 秒ごと）
+LANE_CONFIRM_TRIES = 3
+
+
+def _lane_login_finish(url, code, poll_token, key, lane, workspace, owner) -> int:
+    """レーンの鍵を受け取ったあと: VM が鍵を作ったかを待ち、保存し、確かめの頼みを 1 回打つ（括りの段 2）。"""
+    target = url + "/api/v1/login/poll/" + code
+    deadline = _clock() + LANE_OUTCOME_SECONDS
+    print("鍵を受け取りました。サーバーが括りに結び付けるのを待っています…", flush=True)
+    while True:
+        if _clock() >= deadline:
+            return _fail("lane_key_unconfirmed", "VM がまだ鍵を作っていません。少し置いて `thth login --lane "
+                         f"{lane}` をやり直してください（前の鍵は取り消されます）")
+        _sleep(LOGIN_POLL_SECONDS)
+        status, value = _login_exchange("GET", target, {"Authorization": "Bearer " + poll_token})
+        if status is None or status in (202, 429, 503) or value is None:
+            continue
+        if status != 200:
+            return _fail("lane_key_unconfirmed", "login の期限が切れました。`thth login --lane "
+                         f"{lane}` をやり直してください")
+        outcome = value.get("outcome")
+        if outcome == "pending":
+            continue
+        if outcome == "failed":
+            reason = _code(value.get("reason"), "lane_key_unconfirmed")
+            return _fail(reason, _LANE_REASONS.get(reason, f"`thth login --lane {lane}` をやり直してください"))
+        if outcome != "done":
+            continue
+        chosen, account = value.get("workspace"), value.get("account")
+        if not isinstance(chosen, str) or not WORKSPACE_NAME.fullmatch(chosen) or not isinstance(account, str) \
+                or not ACCOUNT_NAME.fullmatch(account):
+            return _fail("lane_key_unconfirmed", "サーバーの答えに括りの名がありません。`thth login --lane "
+                         f"{lane}` をやり直してください")
+        if workspace is not None and chosen != workspace:
+            return _fail("workspace_mismatch", f"頼んだ括り {workspace} と、サーバーが結び付けた括り {chosen} が違います")
+        break
     path = config_path()
+    record = {"url": url, "key": key, "account": account, "lane": lane, "workspace": chosen,
+              "issued_at": jst_iso_now(), "issuer": "thth.me"}
+    if isinstance(owner, str) and ACCOUNT_NAME.fullmatch(owner):
+        record["owner"] = owner
+    try:
+        secrets_fs.atomic_write_json(path, record, mode=0o600, dir_mode=0o700)
+    except OSError as exc:
+        return _fail("remote_config_unwritable", f"{path}（{exc.strerror or type(exc).__name__}）")
+    # 確かめの頼み: 鍵が VM で生きたことと、VM が言う括りの名を見る。
+    answer = None
+    for attempt in range(LANE_CONFIRM_TRIES):
+        try:
+            answer = call("lane_status", account)
+            break
+        except RemoteError as exc:
+            if exc.code != "invalid_key" or attempt + 1 == LANE_CONFIRM_TRIES:
+                return _fail("lane_key_unconfirmed", f"保存はしました（{path}）が、確かめの頼みが通りませんでした（{exc.code}）。"
+                             f"少し置いて `thth --lane {lane} board` を打ち、通らなければ `thth login --lane {lane}` をやり直してください")
+            _sleep(LOGIN_POLL_SECONDS)
+    if answer.get("workspace") != chosen:
+        return _fail("workspace_mismatch", f"鍵のファイルの括り {chosen} と、VM が答えた括りが違います")
+    print(f"保存しました: {path}")
+    print(f"鍵は VM で生きています: 括り {chosen}・レーン {lane}・持ち主 {answer.get('owner')}・口座 {answer.get('accounts')} 個"
+          f"（{'書いてよい' if answer.get('writes') else '読むだけ'}）")
+    print(f"使い方: thth --lane {lane} board")
+    return 0
+
+
+# VM が鍵を作らなかった理由ごとの 1 行目の補い（3 つの文は目録・`refusal_catalog_part_ws`）。
+_LANE_REASONS = {
+    "workspace_not_owned": "その括りの持ち主ではありません（または、その名の括りはありません）",
+    "workspace_required": "持ち主の括りが 2 つ以上あります。`--workspace <括り>` で選んでください",
+    "workspace_has_no_accounts": "その括りにはまだ口座がありません",
+}
+
+
+def jst_iso_now() -> str:
+    from . import jst
+    return jst.iso()
+
+
+def _revoke_lane_on_server() -> str | None:
+    """レーンの鍵を VM で取り消すよう頼む（段 K: コネクタの取り消しと同じ口・`/api/v1/login/revoke`）。
+
+    鍵そのものを Bearer にする（持っていることが証し）。戻り値は届いたら "accepted"・届かなければ理由の符丁。
+    括りの控えの無いファイル（`login --stdin` で入れた鍵・壊れたファイル）は頼む先が決まらないので頼まない（None）。
+    """
+    from . import httpsafe
+    try:
+        cfg = load()
+    except RemoteError:
+        return None
+    workspace = (cfg or {}).get("workspace")
+    if cfg is None or not isinstance(workspace, str) or not WORKSPACE_NAME.fullmatch(workspace):
+        return None
+    try:
+        url = httpsafe.validated_url(cfg.get("url") or DEFAULT_URL, base=True)
+    except httpsafe.EndpointRejected:
+        return "invalid_url"
+    status, value = _login_exchange("POST", url + "/api/v1/login/revoke", {"Authorization": "Bearer " + cfg["key"]},
+                                    {"workspace": workspace})
+    if status == 202:
+        return "accepted"
+    if status is None:
+        return "remote_unavailable"
+    return _code((value or {}).get("error"), "lane_revoke_unconfirmed")
+
+
+def cmd_logout(args) -> int:
+    refused = _take_lane(args)
+    if refused is not None:
+        return refused
+    path = config_path()
+    # レーンの鍵は、手元のファイルを消す前に VM の鍵の取り消しを頼む（段 K）。届かなくてもファイルは消し、理由を言う
+    # （次の `thth login --lane` が同じレーンの前の鍵を取り消すので、そこから直せる）。
+    asked = _revoke_lane_on_server() if current_lane() is not None and os.path.isfile(path) else None
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -231,6 +430,11 @@ def cmd_logout(args) -> int:
     except OSError as exc:
         return _fail("remote_config_unwritable", f"{path}（{exc.strerror or type(exc).__name__}）")
     print(f"消しました: {path}")
+    if asked == "accepted":
+        print("サーバーのレーンの鍵の取り消しを頼みました（数十秒で止まります）")
+    elif asked is not None:
+        return _fail("lane_revoke_unconfirmed", f"サーバーでの取り消しを頼めませんでした（{asked}）。"
+                     f"`thth login --lane {current_lane()}` をやり直すと、同じレーンの前の鍵は取り消されます")
     return 0
 
 
@@ -244,7 +448,7 @@ POLL_MAX_SECONDS = 90
 RETRY_AFTER_MAX = 60  # 429 の Retry-After をこれより長くは待たない（1 回だけやり直す）
 RESPONSE_MAX = 262144
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{43}\.[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{43}(?:\.[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|~[a-z][a-z0-9-]{0,31})\Z")
 
 _sleep = time.sleep
 _clock = time.monotonic
@@ -340,6 +544,9 @@ def call(operation, account, **fields):
     if cfg is None:
         raise RemoteError("not_logged_in", rc=2)
     body = {"account": account, **{k: v for k, v in fields.items() if v is not None}}
+    if cfg.get("workspace"):
+        # レーンの鍵は括りの束へ（括りの段 2）。口座が括りにあるかは VM が決める。
+        body["workspace"] = cfg["workspace"]
     status, headers, value = _exchange(cfg, "POST", "/api/v1/" + operation, body)
     if status == 429:
         wait = _retry_after(headers)
@@ -352,6 +559,50 @@ def call(operation, account, **fields):
             raise RemoteError("remote_unavailable", rc=2)
         status, value = _wait(cfg, request_id)
     return _answer(status, value)
+
+
+def lane_account() -> str | None:
+    """レーンの鍵のファイルに控えた口座（鍵を受け取ったときの口座・Worker の束の宛先）。"""
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    account = data.get("account") if type(data) is dict else None
+    return account if isinstance(account, str) and ACCOUNT_NAME.fullmatch(account) else None
+
+
+def passthrough(argv) -> int | None:
+    """`thth --lane <レーン> <読むだけの命令／表の書く命令> …` を、鍵で VM の括りの中に通す（括りの段 3）。
+
+    レーンを名指ししていない・命令が通り道の表に無いときは None（今までどおり手元で打つ）。
+    通すかどうか・旗の検めは VM が決める（`server_passthrough.PASS_COMMANDS`）。ここは頼んで、答えを出すだけ。
+    """
+    from . import server_passthrough
+    if not argv or argv[0] not in server_passthrough.PASS_COMMANDS or current_lane() is None:
+        return None
+    if load() is None:
+        return _fail("not_logged_in", f"レーン {current_lane()} の鍵がありません。`thth login --lane {current_lane()}` で受け取ってください")
+    account = lane_account()
+    if account is None:
+        return _fail("remote_config_invalid", "レーンの鍵のファイルに口座がありません。`thth login --lane` をやり直してください")
+    try:
+        value = call("ws_command", account, argv=list(argv))
+    except RemoteError as exc:
+        return _fail(exc.code)
+    expected = (load() or {}).get("workspace")
+    if expected is not None and value.get("workspace") != expected:
+        # VM の答えの括りが鍵のファイルの控えと違う: 出力を出さずに止める（取り違えた括りの中身を見せない）。
+        return _fail("workspace_mismatch", f"鍵のファイルの括り {expected} と、VM が答えた括りが違います")
+    out, err = value.get("stdout"), value.get("stderr")
+    if isinstance(out, str) and out:
+        sys.stdout.write(out)
+    if isinstance(err, str) and err:
+        sys.stderr.write(err)
+    if value.get("truncated"):
+        print("（答えが長いので途中で切りました）", file=sys.stderr)
+    rc = value.get("rc")
+    return rc if isinstance(rc, int) and 0 <= rc < 256 else 1
 
 
 def _wait(cfg, request_id):
@@ -424,10 +675,11 @@ UNSUPPORTED = frozenset(("throw", "run", "auth", "refresh",
                          "account", "account resume", "account leave",
                          # 計画 Meta 全部盛り: 遠くの道に出していない Meta の書く口（消すと戻せない・審査の区間に無い）。
                          "reply delete",
-                         # 監査 2026-11-06 #2: Threads の承認待ちの返信（読む・承認・無視）は手元の道だけ。
-                         # 審査の区間に無く、承認は返信を公開する（遠くの道の資格と記録の形を決めていない）。
+                         # 監査 2026-11-06 #2: Threads の承認待ちの返信（読む・承認・無視）は口座の鍵の遠くの道に出さない。
+                         # 承認は返信を公開する。レーンの鍵の通り道（`thth --lane`・`server_passthrough.ACTION_PASS`）だけが、
+                         # 書く鍵・鍵の口座・VM が付ける名乗りの形で通す（括りの段 3）。
                          "reply pending", "reply approve", "reply ignore",
-                         # 11/25: 止めの印（`thth hold`）は VM の承認の台帳に書く手元の道だけ。
+                         # 11/25: 止めの印（`thth hold`）は口座の鍵の遠くの道に出さない（レーンの鍵の通り道は `WRITE_PASS`）。
                          "hold"))
 # `--remote` を旗として持つ命令（それ以外に `--remote` が付けば parse の前に断る）。
 REMOTE_PARSERS = ("send", "schedule", "retract", "posts", "replies", "measured", "collect",
@@ -1350,22 +1602,39 @@ def _meta_live(args, account):
                 f"  題: {live.get('title') or '—'}  状態: {live.get('status') or '—'}",
                 "  終えると録画が動画としてページに残ります"], f"thth live end {account} {args.live_id}")
         return _shown(args, value, lambda v: _say(f"終えました: {account} ライブ {v.get('live_id')}"))
-    value = call("live_create", account, title=args.title, description=args.description, confirm=args.confirm)
+    # 5.34.0 監査の危ない 1: `--unpublished` を黙って捨てると公開のライブが立つ。旗は VM まで運ぶ。
+    # 旗なしでは欄を送らない（旗の無い古い VM とも今までどおり組める・旗ありで古い VM なら invalid_request で断られる）。
+    unpublished = bool(getattr(args, "unpublished", False))
+    value = call("live_create", account, title=args.title, description=args.description,
+                 unpublished=True if unpublished else None, confirm=args.confirm)
     if value.get("stage") == 1:
+        # VM が見せた形を言う（VM が旗を読まなかったら、一段目の答えで分かる）。
+        shown_unpublished = value.get("unpublished") is True
+        if unpublished and not shown_unpublished:
+            raise RemoteError("remote_unsupported",
+                              reason="thth.me の鍵の道の VM が --unpublished を読みませんでした（公開になるので打ちません）",
+                              rc=2)
+        if shown_unpublished:
+            visibility = ["  公開: しない（UNPUBLISHED）。ほかの人には見えません。Meta が数時間で自動で消すことがあります",
+                          "  ページのフォロワー 100 人の決まりが非公開にも掛かるかは未確認です（断られたらそう言います）。"
+                          "終えるのは thth live end"]
+        else:
+            visibility = ["  作るとすぐ「配信中」になり、宛先に映像を送るとページに出ます（止め絵・ループは使わないでください）。"
+                          "終えるのは thth live end"]
         return _meta_stage_one(args, value, [
-            f"作りません（確認の一段目です）: {account} ライブ配信",
-            f"  題  : {value.get('title')}", f"  説明: {value.get('description') or '—'}",
-            "  作るとすぐ「配信中」になり、宛先に映像を送るとページに出ます（止め絵・ループは使わないでください）。"
-            "終えるのは thth live end"],
+            f"作りません（確認の一段目です）: {account} ライブ配信" + ("（非公開）" if shown_unpublished else ""),
+            f"  題  : {value.get('title')}", f"  説明: {value.get('description') or '—'}", *visibility],
             f"thth live create {account} --title {_quoted(value.get('title'))}"
-            + (f" --description {_quoted(value['description'])}" if value.get("description") else ""))
+            + (f" --description {_quoted(value['description'])}" if value.get("description") else "")
+            + (" --unpublished" if shown_unpublished else ""))
     target = value.get("stream_url")
     if isinstance(target, str):
         redact.register_secret(target)  # 配信の鍵を含む（ログ・例外の文に出さない）
     if _meta_json(args):
         _print_json(value)
         return 0
-    print(f"作りました: {account} ライブ {value.get('live_id')}")
+    print(f"作りました: {account} ライブ {value.get('live_id')}"
+          + ("（非公開・ほかの人には見えません）" if value.get("unpublished") is True else ""))
     if isinstance(target, str):
         print("  配信の宛先（配信の鍵を含みます・VM にも残していません・人に見せないでください）:")
         print(f"  {target}")
@@ -1864,8 +2133,14 @@ def register(sub) -> None:
     p.add_argument("--paste", action="store_true", help="貼る道: 発行済みの鍵を端末で入れる（表示しない）")
     # 受けるのは断るためだけ（`key_in_argument`）。help には出さない。
     p.add_argument("key", nargs="?", default=None, help=argparse_suppress())
+    p.add_argument("--lane", default=None,
+                   help="レーンの鍵として ~/.config/thth/lanes/<レーン>.json に保存する（`thth --lane <レーン> …` で使う）。"
+                        "ブラウザでは括りの持ち主の名前と持ち主の secret で許す")
+    p.add_argument("--workspace", default=None,
+                   help="--lane と一緒に: 鍵を結び付ける括り（持ち主の括りが 1 つなら要らない）")
     p.set_defaults(func=cmd_login)
     q = sub.add_parser("logout", help="保存した thth.me の鍵を消す")
+    q.add_argument("--lane", default=None, help="そのレーンの鍵だけを消す")
     q.set_defaults(func=cmd_logout)
 
 

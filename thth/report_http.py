@@ -21,7 +21,7 @@ import threading
 import sys
 
 from .report_service import ReportContext, ReportServiceError, execute_report
-from .report_isolation import IsolationError, validate_environment, read_registry_ledger, registry_project
+from .report_isolation import IsolationError, validate_context, read_registry_ledger, registry_project
 
 MAX_BODY = 16384
 MAX_CONFIG = 131072
@@ -72,6 +72,12 @@ def _expiry(value):
     return parsed
 
 
+# 資格の行の欄（main の版と同じ集合・括りの段 2 で**足さない**と決めた・設計 叩き台 §8 R1）。
+# 欄を足すと、古い版に戻したときに資格のファイルごと読めなくなり、全部の鍵が止まる。括りとレーンは
+# `thth/lane_keys.py` の表に置く。柵 `tests/test_ws_lane_keys_file.py`。
+CREDENTIAL_FIELDS = frozenset(("sha256", "expires_at", "revoked", "accounts", "scope", "writes", "actor"))
+
+
 def load_credentials(path: Path):
     """Reload every request. Only owner-private regular files, never symlinks/FIFO.
 
@@ -100,7 +106,7 @@ def load_credentials(path: Path):
         credentials = []
         seen = set()
         for item in config["credentials"]:
-            if type(item) is not dict or set(item) - {"sha256", "expires_at", "revoked", "accounts", "scope", "writes", "actor"} or not {"sha256", "expires_at", "revoked", "accounts"} <= set(item):
+            if type(item) is not dict or set(item) - CREDENTIAL_FIELDS or not {"sha256", "expires_at", "revoked", "accounts"} <= set(item):
                 raise ValueError("invalid_credential")
             digest = item["sha256"]
             if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -119,16 +125,26 @@ def load_credentials(path: Path):
                     allowed[ledger.stem] = registry_project(value)
             context = ReportContext(allowed, scope=scope, writes=item.get('writes', False), actor=item.get('actor'),
                                     credential_digest=digest, credentials_path=str(Path(path).absolute()))
-            from . import leave, leave_gate
+            from . import accounts, leave, leave_gate
             from dataclasses import replace
             if scope == 'admin':
                 context=replace(context,allowed_accounts={**context.allowed_accounts,**{
                     name:context.allowed_accounts.get(name) for name in leave.names()}})
             else:
-                excluded={name:project for name,project in context.allowed_accounts.items() if leave_gate.stopped(name)}
+                def _stopped(name):
+                    try:
+                        scope = accounts.account_workspace(name)  # 止めの印は口座の括りにある（括りの段 2）
+                    except accounts.AccountError:
+                        raise ValueError("invalid_registry") from None
+                    with scope:
+                        return leave_gate.stopped(name)
+                excluded={name:project for name,project in context.allowed_accounts.items() if _stopped(name)}
                 context=replace(context,allowed_accounts={name:project for name,project in context.allowed_accounts.items()
                                                         if name not in excluded},excluded_accounts=excluded)
             credentials.append((digest, _expiry(item["expires_at"]), item["revoked"], context))
+        # レーンの鍵は資格のファイルの外の括りごとの表から（括りの段 2・R1）。読めない表はその括りの分だけ使わない。
+        from . import lane_keys
+        credentials.extend(lane_keys.contexts(path, taken=seen))
         return root, credentials
     except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise ConfigurationError("configuration_unavailable") from None
@@ -146,7 +162,13 @@ class PrivateReportServer(HTTPServer):
         self.credentials_path = Path(credentials_path).absolute()
         root, credentials = load_credentials(self.credentials_path)
         for _, _, _, context in credentials:
-            validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin", allow_empty=True)  # Fail before binding.
+            try:
+                validate_context(root, context)  # Fail before binding.
+            except IsolationError as exc:
+                # レーンの鍵の行は、その行の頼みだけ 503 にして口を開ける（worker と同じ・6.0.0 本番 11/28）。
+                if context.lane is None:
+                    raise
+                print(f"lane_key_environment_refused: {context.workspace} {context.lane} {exc}", file=sys.stderr)
         self.executor = executor
         if socket_path is not None:
             path = Path(socket_path).absolute()
@@ -316,7 +338,7 @@ class ReportHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError, OverflowError):
             return self._reply(400, {"error": "invalid_request"})
         try:
-            validate_environment(root, context.allowed_accounts, allow_unreadable=context.scope == "admin", allow_empty=True)
+            validate_context(root, context)
         except IsolationError:
             return self._reply(503, {"error": "environment_unavailable"})
         try:

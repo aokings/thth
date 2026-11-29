@@ -291,11 +291,8 @@ def cmd_token_set(args) -> int:
     _log_ready()
     value = _secret_line(args)
     shop = kinds.client(cfg, {"access_token": value}, TRANSPORT).user()
-    try:
-        before = ledger.load_token(cfg)
-    except StoreRefused:
-        before = None
-    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"] and not args.force:
+    before = _previous_token(cfg, args, shop["shop_id"])
+    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"]:
         raise StoreRefused("store_shop_mismatch")
     ledger.write_token(cfg, {"access_token": value, "expires_on": day.isoformat(), "obtained_at": ledger.now_iso(),
                              "shop_id": shop["shop_id"]})
@@ -311,6 +308,39 @@ def cmd_token_set(args) -> int:
     if note:
         print(note, file=sys.stderr)
     return 0
+
+
+def _previous_token(cfg, args, shop_id) -> dict | None:
+    """前の鍵（別の店の鍵を止める照合の元）。無い・読めなければ None（監査 5.32.0 軽い 6・5.32.1）。
+
+    以前は鍵のファイルが読めない（壊れた JSON・店の種類と違う形・店の番号の無い形）と「前の鍵は無い」と同じに
+    扱い、別の店の鍵が置かれた。今は読めないときに、照合の元を**写し（store_state/<店>/snapshot.json）の店の番号**
+    に替え、違えば `store_shop_mismatch` で断る。写しも無ければ照合の元が無い:
+    - 人の手の `thth shop token set`（朝の知らせが勧める置き直し・5.18.2）は、初めての鍵と同じに受ける。
+    - 人が見ていない口（`thth secret accept`・`args.strict_previous`）は `store_token_unreadable` で断る。
+    読めた鍵との照合は、各入口の `before["shop_id"] != shop["shop_id"]` の行がする（ここでは見ない）。
+    """
+    if not os.path.lexists(cfg["token"]):
+        return None
+    try:
+        before = ledger.load_token(cfg)
+    except StoreRefused:
+        before = None
+    if before is not None and isinstance(before.get("shop_id"), (str, int)) and not isinstance(
+            before.get("shop_id"), bool) and str(before["shop_id"]).strip():
+        return before
+    try:
+        snapshot = ledger.read_snapshot(args.store)
+    except StoreRefused:
+        snapshot = None
+    anchor = snapshot.get("shop_id") if isinstance(snapshot, dict) else None
+    if anchor not in (None, ""):
+        if str(anchor) != str(shop_id):
+            raise StoreRefused("store_shop_mismatch")
+        return None
+    if getattr(args, "strict_previous", False):
+        raise StoreRefused("store_token_unreadable")
+    return None
 
 
 def _drop_other_shop(store: str, shop_id) -> bool:
@@ -339,11 +369,8 @@ def _token_set_stores(args, cfg, by, prompt=PROMPT_STORES) -> int:
     value = _secret_line(args, prompt)
     token = {"auth": "bearer", "access_token": value}
     shop = kinds.client(cfg, token, TRANSPORT).user()
-    try:
-        before = ledger.load_token(cfg)
-    except StoreRefused:
-        before = None
-    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"] and not args.force:
+    before = _previous_token(cfg, args, shop["shop_id"])
+    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"]:
         raise StoreRefused("store_shop_mismatch")
     expires_on = day.isoformat() if day else None
     ledger.write_token(cfg, {**token, "shop_id": shop["shop_id"], "obtained_at": ledger.now_iso(),
@@ -385,11 +412,8 @@ def _token_set_smaregi(args, cfg, by) -> int:
     token = {"auth": "smaregi_client", "client_id": _secret_line(args, PROMPT_SMAREGI_ID),
              "client_secret": _secret_line(args, PROMPT_SMAREGI_SECRET)}
     shop = kinds.client(cfg, token, TRANSPORT).user()
-    try:
-        before = ledger.load_token(cfg)
-    except StoreRefused:
-        before = None
-    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"] and not args.force:
+    before = _previous_token(cfg, args, shop["shop_id"])
+    if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"]:
         raise StoreRefused("store_shop_mismatch")
     ledger.write_token(cfg, {**token, "shop_id": shop["shop_id"], "obtained_at": ledger.now_iso(),
                              "expires_on": None, "no_expiry": True})
@@ -441,11 +465,8 @@ def _token_set_shopify(args, cfg, by) -> int:
     client = shopify.Client(cfg, token, transport=TRANSPORT, cache=False)
     with access.locked(args.store):
         shop = client.user()
-        try:
-            before = ledger.load_token(cfg)
-        except StoreRefused:
-            before = None
-        if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"] and not args.force:
+        before = _previous_token(cfg, args, shop["shop_id"])
+        if before and before.get("shop_id") and before["shop_id"] != shop["shop_id"]:
             raise StoreRefused("store_shop_mismatch")
         access.clear(args.store)
         ledger.write_token(cfg, {**token, "shop_id": shop["shop_id"], "obtained_at": ledger.now_iso(),
@@ -1001,7 +1022,10 @@ def register(verbs) -> None:
                             "カスタムアプリの固定の鍵の 1 行")
     p_set.add_argument("--by", required=True)
     p_set.add_argument("--stdin", action="store_true", help="標準入力から黙って 1 行読む（パイプ用）")
-    p_set.add_argument("--force", action="store_true", help="前の鍵と別の店でも置き換える")
+    # **別の店の照合は --force でも覆さない**（monban の秘密の入力口の前提・2026-11-27）。旗は前の版の打ち方を
+    # argparse の断りで落とさないために残す（効き目は無い）。別の店に替えるなら remove して add し直す。
+    p_set.add_argument("--force", action="store_true",
+                       help="（効き目なし・前の版との互換）別の店の鍵には替えない。替えるなら remove して add し直す")
     p_set.set_defaults(func=_run(cmd_token_set))
 
     for verb, help_text, func in (("whoami", "鍵の確かめ・店の名前と URL・鍵の期限", cmd_whoami),

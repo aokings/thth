@@ -63,7 +63,7 @@ def _valid(row,account):
     if row['phase']=='stopped' and 'targets' not in row:return True
     if (type(row.get('targets')) is not list or len(row['targets'])>5 or type(row.get('token_shared')) is not bool
         or row.get('inventory_sha256')!=_hash(row['targets'])):return False
-    root=Path(accounts.thth_root()).resolve();expected={'state':root/'state'/account,'ledger':root/'accounts'/(account+'.json'),'managed_repo':root/'repos/_server'/account}
+    root=Path(accounts.ws_root()).resolve();expected={'state':root/'state'/account,'ledger':root/'accounts'/(account+'.json'),'managed_repo':root/'repos/_server'/account}
     seen=set()
     for target in row['targets']:
         if type(target) is not dict or target.get('category') not in categories or target['category'] in seen:return False
@@ -103,7 +103,7 @@ def public(row):
 @contextlib.contextmanager
 def _parent(path):
     path=Path(path)
-    root=Path(accounts.thth_root()).resolve()
+    root=Path(accounts.ws_root()).resolve()
     if path.is_relative_to(root):
         with server_files.directory(path.parent) as fd:yield fd
     else:
@@ -183,7 +183,7 @@ def _registry():
 
 
 def _credential_owned(path,account):
-    root=Path(accounts.thth_root()).resolve()
+    root=Path(accounts.ws_root()).resolve()
     # Configured path alone is not ownership. Account-private state and a named
     # secret leaf are the two server namespaces; host legacy leaves are exact.
     if path.parent==root/'secrets':
@@ -323,7 +323,7 @@ def _stat_leaf(value):
 
 
 def inventory(account,cfg):
-    root=Path(accounts.thth_root()).resolve();registry=_registry();targets=[];preserved=[]
+    root=Path(accounts.ws_root()).resolve();registry=_registry();targets=[];preserved=[]
     principal_token=_principal_owns_token(cfg)
     clone,origin=managed_repo.locations(account)
     state=Path(accounts.state_dir_for(account)).absolute()
@@ -533,7 +533,22 @@ def run(account,*,by,plaza_open='delete'):
             if (read(account) or {}).get('phase')=='completed':
                 from . import invites
                 invites.forget_credential(account,by=by)
+                _drop_principal_pending(account)
             return result
+
+
+def _drop_principal_pending(account):
+    """記事の口座の leave の終わりに、その主体を使う口座がもう無ければ、はてなの認可の途中の預け
+    （主体の状態の置き場の `auth_pending.json`・request token の secret を持つ）を捨てる（監査 5.32.0 の気づき）。
+    主体の鍵と台帳は残す（5.18.1 のまま）。ほかの口座がまだ使う主体の預けは、その人の認可の途中なので触らない。
+    何度呼んでも同じ結果。"""
+    from . import principal_cli,principals
+    principal=((_removed_entry(account).get('diff') or {}).get('principal') or [None,None])[-1]
+    if not isinstance(principal,str) or not _name_ok(principal):return
+    try:
+        if principals.accounts_of(principal):return
+        principal_cli.drop_pending(principal)
+    except (principals.PrincipalError,accounts.AccountError,ValueError):return
 
 
 def _stop_units(account):
@@ -957,7 +972,7 @@ def scope_preflight(p,guard):
 
 def _thth_secret_dirs():
     return [os.path.realpath(os.path.join(os.path.expanduser('~'),'.config','thth')),
-            os.path.realpath(os.path.join(accounts.thth_root(),'secrets'))]
+            os.path.realpath(os.path.join(accounts.ws_root(),'secrets'))]
 
 
 def remove_principal(name,guard,kept):

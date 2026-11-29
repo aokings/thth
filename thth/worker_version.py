@@ -66,7 +66,7 @@ def describe(row: dict) -> str:
 
 
 def record_path(name: str = RECORD_NAME) -> str:
-    return os.path.join(accounts.thth_root(), "state", name)
+    return os.path.join(accounts.common_root(), "state", name)
 
 
 def current_unit(path: str = "/proc/self/cgroup") -> str | None:
@@ -102,6 +102,53 @@ def record_start(start: dict, *, pid: int | None = None) -> bool:
         except OSError:
             pass
         return False
+
+
+LANE_REFUSALS_NAME = "lane-key-refusals.json"
+
+
+def record_lane_refusals(rows: list) -> bool:
+    """検めに落ちているレーンの鍵の行（`[{"workspace","lane","reason"}]`）を残す（監査 6.0.1 の軽い 1）。
+
+    worker は顔ぶれが変わったときだけ書く。board がこれを読んで出す（stderr の 1 行だけでは誰にも届かない）。
+    書けなくても常駐は止めない。鍵の中身・指紋は書かない（括りとレーンの名と理由だけ）。
+    """
+    path = record_path(LANE_REFUSALS_NAME)
+    temp = f"{path}.{secrets.token_hex(8)}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"at": jst.iso(), "refused": list(rows)}, stream, ensure_ascii=False)
+        os.replace(temp, path)
+        return True
+    except OSError:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        return False
+
+
+def lane_refusals() -> list | None:
+    """board 用: 最後に worker が残した、検めに落ちているレーンの鍵の行。記録が無い・読めなければ None。"""
+    try:
+        with open(record_path(LANE_REFUSALS_NAME), encoding="utf-8") as stream:
+            row = json.load(stream)
+    except (OSError, ValueError):
+        return None
+    rows = row.get("refused") if isinstance(row, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return [{k: str(r.get(k)) for k in ("workspace", "lane", "reason")} for r in rows if isinstance(r, dict)]
+
+
+def lane_refusal_lines(rows) -> list:
+    """`thth board` の人向けの行。落ちている行が無ければ何も言わない。"""
+    if not rows:
+        return []
+    return [f"  **レーンの鍵が使えません**: 括り {r['workspace']}・レーン {r['lane']}（{r['reason']}）"
+            f"——その口座の台帳の道を直すと、worker が次の一巡で戻します" for r in rows]
 
 
 def read_record() -> dict | None:

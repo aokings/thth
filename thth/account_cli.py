@@ -89,6 +89,8 @@ def target_accounts_dir() -> str:
     外。そうしないと「外へ出す」作業のさなかに repo の中が増える。
     """
     # **相対パスはその場で絶対にする**（監査 1・P3・`accounts.env_accounts_dir()`）。
+    if accounts_mod.ws_root() != accounts_mod.common_root():
+        return accounts_mod.root_accounts_dir()  # 根の外の括りは、その括りの台帳だけ（括りの段 1）
     env = accounts_mod.env_accounts_dir()
     return env if env else accounts_mod.root_accounts_dir()
 
@@ -269,8 +271,9 @@ def build_ledger(name: str, *, media: str, project: str, handle: str | None = No
         data["handle"] = data["ig_user_id"]
         data["page_id"] = (page_id or "").strip()
     data["repo_dir"] = repo_dir or f"$THTH_ROOT/repos/{project}"
-    data["env"] = f"~/.config/thth/{name}.env"
-    data["token"] = f"~/.config/thth/{name}.token"
+    # 括りの段 4 の準備: main は ~/.config/thth/・ほかの括りは括りの secrets/（`accounts.secret_ref`）。
+    data["env"] = accounts_mod.secret_ref(name, ".env")
+    data["token"] = accounts_mod.secret_ref(name, ".token")
     if article_media.is_article_media(media):
         # **はてなの口座は「主体 ＋ ブログ 1 つ」を指すだけ**（設計 4.0 S1 §3.3）。
         # token と handle の正本は主体の台帳——同じパス・同じ名乗りを写す（loader が強制する）。
@@ -501,6 +504,15 @@ def cmd_add(args) -> int:
     from . import refusal
     if accounts_mod.name_is_safe(name) and os.path.lexists(ads_ledger.path_for(name)):
         return refusal.emit(args, "account_registry_ambiguous", account=name)
+    # 括りの段 4 の準備: 口座の名前は全部の括りを通して 1 つ（設計 §2.2）。ほかの括りにあれば --force でも書かない
+    # （同じ名が 2 つあると、timer の入口が account_in_two_workspaces で止まる）。
+    if accounts_mod.name_is_safe(name):
+        try:
+            home = accounts_mod.workspace_of_account(name)
+        except accounts_mod.WorkspaceError:
+            home = "?"
+        if home is not None and home != accounts_mod.current_workspace():
+            return refusal.emit(args, "account_name_in_other_workspace", account=name)
     previous = {}
     if os.path.exists(path):
         if not getattr(args, "force", False):

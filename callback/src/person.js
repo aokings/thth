@@ -41,6 +41,13 @@ export async function boundedBody(request,max=65_536) {
 export const relayPublicKey=env=>env.RELAY_PUBLIC_KEY??env.APPROVAL_PUBLIC_KEY;
 export async function personStub(env,person) {return env.PERSON.getByName(await digest(person));}
 export async function accountStub(env,account) {return env.ACCOUNT.getByName(await digest(account));}
+// 括りの束（括りの段 2・設計 §7.1）: レーンの鍵の頼みは口座でなく括りに置く。型は口座の束と同じ Account DO で、
+// 名前に口座の名前の形（PERSON）に無い `:` を入れて引くので、口座の束とぶつからない（wrangler の migration も要らない）。
+// 括りの名は VM の対応表で全体に 1 つ。Worker は口座と括りの対応を持たない（どの口座が括りにあるかは VM が決める）。
+export const WORKSPACE = /^[a-z][a-z0-9-]{0,31}$/;
+// レーンの名（鍵のファイルの名前 `~/.config/thth/lanes/<レーン>.json` と同じ形）。
+export const LANE = /^[a-z0-9][a-z0-9-]{0,80}$/;
+export async function workspaceStub(env,workspace) {return env.ACCOUNT.getByName(await digest('ws:'+workspace));}
 // 招待（3.10.0）の object は code の SHA-256 で引く。VM は hash しか持たないので、署名の
 // subject も同じ hash。ブラウザの道（/invite/<code>）はここで code を hash にしてから引く。
 export function inviteStub(env,hash) {return env.INVITE_OBJECT.getByName(hash);}
@@ -101,12 +108,13 @@ pre,.secret,.code{display:block;margin:.8rem 0;padding:.9rem 1rem;border:1px sol
 .secret{user-select:all;font-size:16px;letter-spacing:.02em}.code{user-select:all}
 strong.once{color:var(--warn)}
 form{margin:1.2rem 0}label{display:block;margin:1rem 0;font-size:15px;font-weight:600}
-input:not([type=hidden]):not([type=radio]),select{display:block;width:100%;margin-top:.35rem;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:16px;font-weight:400}
+input:not([type=hidden]):not([type=radio]):not([type=checkbox]),select{display:block;width:100%;margin-top:.35rem;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:16px;font-weight:400}
 input[readonly]{background:var(--bg)}
 input:not([type=radio]):focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 button,a.go{display:inline-flex;align-items:center;justify-content:center;min-height:48px;margin:.4rem 0;padding:.65rem 1.4rem;border:1px solid var(--accent);border-radius:12px;background:var(--accent);color:var(--accent-ink);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 button:hover,a.go:hover{filter:brightness(1.1)}button:focus-visible,a.go:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-fieldset{margin:1rem 0;padding:.4rem 1rem .6rem;border:1px solid var(--line);border-radius:10px}legend{padding:0 .3rem;font-size:15px;font-weight:600}label.pick{display:flex;gap:.6rem;align-items:center;margin:.3rem 0;font-weight:400;min-height:2.25rem}label.pick input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}
+fieldset{margin:1rem 0;padding:.4rem 1rem .6rem;border:1px solid var(--line);border-radius:10px}legend{padding:0 .3rem;font-size:15px;font-weight:600}label.pick{display:flex;gap:.6rem;align-items:center;margin:.3rem 0;font-weight:400;min-height:2.25rem}label.pick input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}label.pick input[type=checkbox]{flex:none;margin:0}
+.scope-read{display:none}body:has(input[name=readonly]:checked) .scope-write{display:none}body:has(input[name=readonly]:checked) .scope-read{display:revert}
 button.quiet{background:transparent;color:var(--ink);border-color:var(--line)}
 section{margin:2rem 0 0;padding-top:1.5rem;border-top:1px solid var(--line)}
 figure{margin:1rem 0}img{max-width:100%;height:auto;border-radius:8px}
@@ -123,10 +131,12 @@ export function frame(body,title,head=''){
     '<main>'+body+'</main><footer><a href="/privacy/">'+t('プライバシー','Privacy')+'</a><a href="/terms/">'+t('利用規約','Terms')+'</a></footer></body></html>';
 }
 // `head` は <head> に足す固定の行だけ（例: 待つページの <meta http-equiv="refresh">）。利用者の値を入れない。
-export function page(status,body,title='THTH',head='') {
+// `formAction` は CSP の form-action（既定 'self'）。OAuth の同意の頁だけ、許したあとの 303 の戻り先の origin を足す
+// （Chrome は送ったあとのリダイレクトにも form-action を当てる・monban 10/5 の失敗）。値は登録済みの戻り先から作る。
+export function page(status,body,title='THTH',head='',formAction="'self'") {
   return new Response(frame(body,title,head),{status,headers:{
     'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer',
-    'content-security-policy':"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'content-security-policy':`default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
     'x-content-type-options':'nosniff','x-frame-options':'DENY'}});
 }
 export async function publicQuota(request,env){
@@ -176,6 +186,7 @@ export async function relayRequest(request,env,url) {
 // アクティビティの sync（3.12.0 §3.4）と遠くの道の受け渡し（3.14.0 §3.1）。Person DO が鍵の表を置き替え、
 // 表に載るアカウントの束ごとに「そのオーナーの鍵の表・結果」を渡して、待っている依頼を受け取る。
 // 3.13.0 の VM（`keys` を載せない）には依頼を渡さない（応答の形も今のまま）。
+// 括りの段 2: `workspace_keys` を載せる VM には、括りの束にも同じことをする（載せない VM の括りの束は空にする）。
 async function activityRelay(env,person,body,ticket){
   const result=await (await personStub(env,person)).activitySync(body,ticket);
   if(result.status!==200||!result.exchange)return reply(result.status,result.body);
@@ -186,6 +197,14 @@ async function activityRelay(env,person,body,ticket){
       const got=await (await accountStub(env,account)).apiExchange(person,keys,results);
       if(got.status===200)requests.push(...got.body.requests);
     }catch{/* アカウントの束が今は使えない: そのアカウントの依頼は次の sync で渡す（結果も VM がもう一度送る）。 */}
+  }
+  // 括りの束（レーンの鍵）。結果は `workspace_results` から、その括りの分だけ（`workspace` の欄は外して渡す）。
+  for(const [workspace,keys] of Object.entries(result.workspaceExchange??{})){
+    const results=(body.workspace_results??[]).filter(r=>r.workspace===workspace).map(({workspace:_,...r})=>r);
+    try{
+      const got=await (await workspaceStub(env,workspace)).apiExchange(person,keys,results,workspace);
+      if(got.status===200)requests.push(...got.body.requests);
+    }catch{/* 括りの束が今は使えない: 次の sync で渡す。 */}
   }
   let size=0;
   const handed=requests.filter(item=>(size+=JSON.stringify(item).length)<=API_HANDOFF_BYTES).slice(0,API_HANDOFF_MAX);

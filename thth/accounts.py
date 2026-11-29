@@ -356,6 +356,168 @@ def thth_root() -> str:
     return os.path.join(os.path.expanduser("~"), ".thth")
 
 
+def common_root() -> str:
+    """共通の根（括りをまたぐ物の置き場）。括りの設計 §2.1 の `/srv/thth/` そのもの。
+
+    置く物: private/（管理者の資格・署名の鍵）・state/_admin・state/_webhook・state/_meta・
+    state/_media・state/_app.lock・worker の控え・app の設定・`workspaces.json`。
+    守りの検査（ある道がサーバの置き場の中か）もこの根で見る（括りの根は共通の根の中にある）。
+    """
+    return thth_root()
+
+
+def ws_root() -> str:
+    """括りの根（1 つの括りの物の置き場）。設計 §2.1 の `ws/<括り>/`。
+
+    置く物: accounts/・state/<口座>/・logs/・principals/・registers/・stores/・adaccounts/・
+    waba/・repos/・secrets/ と、括りの中の集計（topics・threads・_leave・_auth・_repos）。
+
+    どの括りか（段 1）: `use_workspace()` の中ならその括り、無ければ環境変数 `THTH_WS`、
+    どちらも無ければ `main`。`<共通の根>/ws/<括り>/` があればそこ。`main` は `ws/main/` へ移す夜
+    （段 5）までは共通の根にいるので、`ws/main/` が無ければ共通の根を返す（今の本番と同じ）。
+    それ以外の括りでフォルダが無ければ `workspace_unavailable` で断る（黙って根に倒さない）。
+
+    **main の 2 つの形を見分けるのは `workspace_dir()` の 1 か所だけ**（段 5・`tools/ws_move_main.py`）:
+    `ws/main/` があれば移したあと、無ければ移す前。移す台本は中身を `ws/.main-staging/` に集めてから
+    最後に 1 回の rename で `ws/main` にするので、半分だけ移った `ws/main/` は見えない。移す・戻すの
+    途中は印 `ws/.main-move/MOVING` があり、その間は main を `workspace_moving` で断る（R11: 名指しの
+    無い打ち方が、半分空の根を黙って main として読まない）。
+
+    **accounts.py の外で `thth_root()` を呼ばない**（tests/test_ws_roots.py の柵）。
+    """
+    return workspace_dir(current_workspace())
+
+
+WS_ENV = "THTH_WS"
+MAIN_WS = "main"
+# 段 5（main を `ws/main/` へ移す夜）の印。`tools/ws_move_main.py` と同じ綴り（tests/test_ws_main_move.py が照らす）。
+MAIN_MOVE_DIR = ".main-move"
+MAIN_MOVING_MARK = "MOVING"
+# R11: 名指しの無い打ち方（`THTH_WS` も鍵も無い）を main と読むのは、この版まで（段 6 で「VM の上では名指しが要る」に替える）。
+# 版を上げてこの値に届くと tests/test_ws_main_move.py が赤になり、替え忘れを止める。
+MAIN_DEFAULT_UNTIL = "6.1.0"
+# 段 6（VM の上では括りの名指しが要る）の印。`<共通の根>/ws/.name-required` があれば、`cli._require_workspace_name`
+# が括りの中の命令を名指し（`THTH_WS`・鍵）無しでは断る。置くのは段 6 の作業（版でなく・masaru の「やって」）。
+NAME_REQUIRED_MARK = ".name-required"
+WS_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
+_WS_CTX: contextvars.ContextVar = contextvars.ContextVar("thth_workspace", default=None)
+
+
+class WorkspaceError(AccountError):
+    """括りの名が違う・括りのフォルダが無い。"""
+
+
+def current_workspace() -> str:
+    """今入っている括りの名。"""
+    name = _WS_CTX.get() or os.environ.get(WS_ENV) or MAIN_WS
+    if not WS_NAME.match(name):
+        raise WorkspaceError("workspace_name_invalid")
+    return name
+
+
+def workspaces_base() -> str:
+    return os.path.join(common_root(), "ws")
+
+
+def workspace_name_required() -> bool:
+    """段 6 の印があるか（VM の上で、括りを名指ししない打ち方を断るか）。"""
+    return os.path.lexists(os.path.join(workspaces_base(), NAME_REQUIRED_MARK))
+
+
+def workspace_dir(name: str) -> str:
+    """括りのフォルダ。symlink は断る（置き場の検査と同じ考え）。"""
+    if not isinstance(name, str) or not WS_NAME.match(name):
+        raise WorkspaceError("workspace_name_invalid")
+    path = os.path.join(workspaces_base(), name)
+    if os.path.islink(path) or os.path.islink(workspaces_base()):
+        raise WorkspaceError("workspace_unavailable")
+    if name == MAIN_WS and os.path.lexists(os.path.join(workspaces_base(), MAIN_MOVE_DIR, MAIN_MOVING_MARK)):
+        raise WorkspaceError("workspace_moving")
+    if os.path.isdir(path):
+        return path
+    if name == MAIN_WS:
+        return common_root()
+    raise WorkspaceError("workspace_unavailable")
+
+
+class use_workspace:
+    """`with accounts.use_workspace("garden"):` の中では、括りの根がその括りになる。"""
+
+    def __init__(self, name: str):
+        workspace_dir(name)  # 入る前に確かめる
+        self.name = name
+        self._token = None
+
+    def __enter__(self):
+        self._token = _WS_CTX.set(self.name)
+        return self.name
+
+    def __exit__(self, *exc):
+        _WS_CTX.reset(self._token)
+        return False
+
+
+def account_workspace(account_name: str) -> "use_workspace":
+    """口座の名前から括りを引いて、その括りに入る（括りの段 2）。
+
+    **使ってよいのは、括りをまたいで口座を回す VM の常駐（`activity`・`api_requests`）だけ。**
+    命令は括りの中で動くので、名前で別の括りへ入ってはいけない。どの括りにも台帳が無い名前は
+    `main`（招待を受ける前の口座・今の本番と同じ）。
+    """
+    return use_workspace(workspace_of_account(account_name) or MAIN_WS)
+
+
+def list_workspace_dirs() -> list[str]:
+    """フォルダのある括りの名（`main` は根にいても含める）。管理者の一覧用。"""
+    names = {MAIN_WS}
+    base = workspaces_base()
+    if os.path.isdir(base) and not os.path.islink(base):
+        for entry in sorted(os.listdir(base)):
+            full = os.path.join(base, entry)
+            if WS_NAME.match(entry) and os.path.isdir(full) and not os.path.islink(full):
+                names.add(entry)
+    return sorted(names)
+
+
+def workspace_of_account(account_name: str) -> str | None:
+    """口座の名前から括りを引く（設計 §2.2: 名前は全体で 1 つ。写しの表を作らず台帳を探す）。"""
+    if not isinstance(account_name, str) or not name_is_safe(account_name):
+        return None
+    found = [ws for ws in list_workspace_dirs()
+             if os.path.isfile(os.path.join(workspace_dir(ws), "accounts", account_name + ".json"))]
+    if len(found) > 1:
+        raise WorkspaceError("account_in_two_workspaces")
+    return found[0] if found else None
+
+
+def workspace_of_project(project: str) -> str | None:
+    """project の名前から括りを引く（括りの段 4 の準備・`thth map collect <project>` の timer の入口）。
+
+    台帳の `project` 欄を全部の括りで見る（写しの表を作らない）。どの括りの台帳にも無ければ None。
+    2 つの括りに同じ project の口座があれば、どちらとも決めずに断る（`project_in_two_workspaces`）。
+    読めない台帳は飛ばす（その口座を map が拾わないのと同じ・`map_store.project_accounts`）。
+    """
+    found = set()
+    for ws in list_workspace_dirs():
+        folder = os.path.join(workspace_dir(ws), "accounts")
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            continue
+        for entry in sorted(os.listdir(folder)):
+            if not entry.endswith(".json") or not name_is_safe(entry[:-5]):
+                continue
+            try:
+                with open(os.path.join(folder, entry), encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("project") == project:
+                found.add(ws)
+                break
+    if len(found) > 1:
+        raise WorkspaceError("project_in_two_workspaces")
+    return next(iter(found), None)
+
+
 def running_from_repo() -> bool:
     """`APP_DIR` が clone（か worktree）か。**`site-packages/` では False。**
 
@@ -390,7 +552,7 @@ def env_accounts_dir() -> str | None:
 
 def root_accounts_dir() -> str:
     """**正**の置き場（設計 v2 §3「台帳を repo の外へ」）。無くてもこの綴り。"""
-    return os.path.join(thth_root(), "accounts")
+    return os.path.join(ws_root(), "accounts")
 
 
 def legacy_accounts_dir() -> str:
@@ -422,10 +584,14 @@ def accounts_dir_info() -> dict:
     返り値は `{"path": …, "source": …}`。`source` は上の 3 つの定数のどれか。
     どちらも無いときは (b) の綴りを `root` として返す（＝台帳 0 本）。
     """
+    outside = root_accounts_dir()
+    if ws_root() != common_root():
+        # 根の外の括り（`ws/<括り>/`）にいるときは、その括りの台帳だけ。
+        # (a) の環境変数と (c) の互換の置き場は根の括り（main）の物なので見ない（括りの段 1）。
+        return {"path": outside, "source": SOURCE_ROOT}
     env = env_accounts_dir()
     if env:
         return {"path": env, "source": SOURCE_ENV}
-    outside = root_accounts_dir()
     if os.path.isdir(outside):
         return {"path": outside, "source": SOURCE_ROOT}
     legacy = legacy_accounts_dir()
@@ -465,10 +631,39 @@ def accounts_dir() -> str:
 def _expand(value):
     if not isinstance(value, str):
         return value
-    value = value.replace("$THTH_ROOT", thth_root())
+    value = value.replace("$THTH_ROOT", ws_root())
     if value.startswith("~"):
         value = os.path.expanduser(value)
     return value
+
+
+SECRET_OUTSIDE = "workspace_secret_outside"
+
+
+def secret_ref(name: str, suffix: str) -> str:
+    """新しく書く台帳の秘密（env・token・consumer）の綴り。
+
+    `main` は今までどおり `~/.config/thth/`（本番の 28 本と同じ・段 5 でも動かさない）。
+    ほかの括りは初めから括りの中の `secrets/`（`$THTH_ROOT` は括りの根に展開される）。
+    """
+    if current_workspace() == MAIN_WS:
+        return f"~/.config/thth/{name}{suffix}"
+    return f"$THTH_ROOT/secrets/{name}{suffix}"
+
+
+def secret_path_problem(raw) -> bool:
+    """`main` でない括りで、秘密の道が括りの `secrets/` の外を指すか（設計 §3 の段 5 の注）。
+
+    `~` を指す台帳・絶対の道でほかの括りや共通の根を指す台帳を、新しい括りでは読まない
+    （括りを消す・移すときに秘密だけが取り残される／ほかの括りの token を読めてしまうのを防ぐ）。
+    """
+    if current_workspace() == MAIN_WS or not isinstance(raw, str):
+        return False
+    if raw.startswith("~"):
+        return True
+    expanded = os.path.normpath(_expand(raw))
+    base = os.path.normpath(os.path.join(ws_root(), "secrets"))
+    return not os.path.isabs(expanded) or os.path.commonpath([base, expanded]) != base or expanded == base
 
 
 def dir_is_unreadable(d: str) -> bool:
@@ -587,6 +782,12 @@ def load_account(name: str) -> dict:
     if "link_base" in data and article_media.is_article_account(data) and not valid_link_base(data["link_base"]):
         raise AccountError(f"{name}: 台帳の link_base が受け取れません（invalid_link_base・https の URL・"
                            f"query と # は付けない）")
+    for key in ("env", "token"):
+        if secret_path_problem(data.get(key)):
+            raise AccountError(
+                f"{name}: 台帳の {key} が括り {current_workspace()} の secrets/ の外を指しています"
+                f"（{SECRET_OUTSIDE}・main でない括りの秘密は $THTH_ROOT/secrets/<口座>{'.env' if key == 'env' else '.token'}"
+                f" に置く）")
     out = AccountConfig(data)
     out._thth_account_name=name
     for key in ("repo_dir", "env", "token"):
@@ -633,11 +834,11 @@ def ledger_kind(name: str) -> str | None:
 
 
 def state_dir_for(account_name: str) -> str:
-    return os.path.join(thth_root(), "state", account_name)
+    return os.path.join(ws_root(), "state", account_name)
 
 
 def logs_dir_for(account_name: str) -> str:
-    return os.path.join(thth_root(), "logs", account_name)
+    return os.path.join(ws_root(), "logs", account_name)
 
 
 # **「はじめから repo を持たない」印**（`$THTH_ROOT/repos/_none`）。送信専用の
@@ -663,7 +864,7 @@ def resolved_repo_dir(account_cfg: dict) -> str:
     if not raw:
         return ""
     if not os.path.isabs(raw):
-        raw = os.path.join(thth_root(), raw)
+        raw = os.path.join(ws_root(), raw)
     return os.path.normpath(raw)
 
 
@@ -802,7 +1003,7 @@ def repo_lock_path_for(repo_dir: str) -> str:
     digest = hashlib.sha256(real.encode("utf-8")).hexdigest()[:12]
     base = os.path.basename(real.rstrip(os.sep)) or "root"
     safe_base = _SAFE_CHARS_RE.sub("_", base)
-    return os.path.join(thth_root(), "state", "_repos", f"{safe_base}-{digest}.lock")
+    return os.path.join(ws_root(), "state", "_repos", f"{safe_base}-{digest}.lock")
 
 
 def account_lock_path_for(account_name: str) -> str:
@@ -817,7 +1018,7 @@ def account_lock_path_for(account_name: str) -> str:
 
 def app_lock_path() -> str:
     """自己更新のロック（`selfupdate._pull_locked()` が握る・アカウント別ではない）。"""
-    return os.path.join(thth_root(), "state", "_app.lock")
+    return os.path.join(common_root(), "state", "_app.lock")
 
 
 def load_token(account_cfg: dict, *, refresh_x: bool = True) -> dict | None:

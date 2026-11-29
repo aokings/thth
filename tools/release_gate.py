@@ -50,12 +50,17 @@ DANGER_AREAS: dict[str, tuple[str, ...]] = {
     # 監査が要らないと判断されたため）。
     "mcp": ("mcp/server.py",),
     "remote": ("thth/remote.py",),
+    # 置き場の検めとレーンの鍵の通り道（監査 6.0.1 の軽い 5: 6.0.1 が検めを緩めたのに表に無く、監査なしで関門を通った）。
+    "isolation": ("thth/report_isolation.py", "thth/worker.py", "thth/report_http.py", "thth/lane_keys.py",
+                  "thth/server_passthrough.py", "thth/api_requests.py"),
     # Meta に書く口と、利用者の鍵を一時的に持つ認可（11/09 の監査 5.14.0 で足した）。
     # meta_write: Meta への書き込みの共通部・出来事の送信・ブランドの承認・商品タグ
     "meta_write": ("thth/meta_write.py", "thth/meta_events.py", "thth/meta_brand.py", "thth/meta_shop.py",
                    "thth/wa/*"),
-    # auth_keys: 認可の流れと、認可のときに鍵やメールを扱う所
-    "auth_keys": ("thth/authflow.py", "thth/adapters/auth_*.py", "thth/wa/auth.py"),
+    # auth_keys: 認可の流れと、認可のときに鍵やメールを扱う所。鍵の入口の 3 つ（WordPress とはてなの主体の鍵・
+    # Bluesky のアプリパスワード・App Secret）は `thth secret accept` が値を渡す先なので一緒に入れる（監査 5.32.0 の気づき）。
+    "auth_keys": ("thth/authflow.py", "thth/adapters/auth_*.py", "thth/wa/auth.py",
+                  "thth/principal_cli.py", "thth/authpassword.py", "thth/appconfig.py"),
     # お金が動く広告の書く口と、広告と各媒体の認可（11/10・監査 5.14.0b の「危ない領域の穴」）。
     # facebook.py・instagram.py の `_write` は入れない: 読む口と同じ大きなファイルで、入れると媒体の読みの
     # 直しのたびに監査が要る。`_write` を通る書き込みは、呼ぶ側（meta_write ほか）が表に入っている。
@@ -87,6 +92,8 @@ DANGER_AREAS: dict[str, tuple[str, ...]] = {
     # （`reaction_cli`・Threads の DELETE に届く）も。adapter の `delete_post` は大きなファイルの中なので入れず、呼ぶ側で縛る
     # （Facebook の `_write` と同じ理由）。11/23 の e96d8d7 は `retract_cli.py` だけなら素通りしていた。
     "retract": ("thth/retract_cli.py", "thth/edit_cli.py", "thth/reaction_cli.py"),
+    # monban の秘密の入力口から値を受ける口（11/27）: 人が見ていない入口から鍵が届き、今の入口に渡して置く。
+    "secret_accept": ("thth/secret_accept.py",),
 }
 
 # 互換の柵（設計 §6 の ④）。目録の retired・MCP の古い読みの形・server.json・privacy とコードの一致。
@@ -100,6 +107,9 @@ COMPAT_TESTS = (
 # privacy の生成物に、施行日が未設定のしるしが残っていないか（build_site.py が None のとき出す表示）。
 PRIVACY_PAGE = "callback/public/privacy/index.html"
 PRIVACY_UNSET_MARKS = ("Unpublished update", "未公開の更新案")
+# 規約も同じ（build_site.py の TERMS_EFFECTIVE が None のとき出す表示）。監査 6.0.0 の 1: privacy だけ見ていた。
+TERMS_PAGE = "callback/public/terms/index.html"
+TERMS_UNSET_MARKS = ("Unpublished draft", "未公開の案")
 
 TEST_WORKFLOW = "test.yml"
 AUDIT_GLOB = "docs/監査_*.md"
@@ -368,6 +378,10 @@ def check(root: Path = ROOT, ref: str = "HEAD", *, ci=ci_state, compat=run_compa
     left = [mark for mark in PRIVACY_UNSET_MARKS if mark in privacy]
     if left:
         blocks.append(_refuse("release_privacy_date_unset", f"{PRIVACY_PAGE} に「{'」「'.join(left)}」が残っている"))
+    terms = show(root, sha, TERMS_PAGE) or ""
+    left = [mark for mark in TERMS_UNSET_MARKS if mark in terms]
+    if left:
+        blocks.append(_refuse("release_terms_date_unset", f"{TERMS_PAGE} に「{'」「'.join(left)}」が残っている"))
 
     # ④ 互換の柵
     ok, seen = compat(root)
