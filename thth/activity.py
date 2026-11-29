@@ -641,8 +641,9 @@ def _shaped(level, body, tables, results):
     return out
 
 
-# 依頼を 1 本行ってこれだけ経っていれば、残りの前にそこまでの答えを上げる（Worker は 180 秒で受けなくなる）。
-EARLY_PUSH_SECONDS = 10
+# 受けてからこれだけ過ぎた依頼は行わない。Worker は依頼を作ってから 120 秒まで渡し、180 秒で行を消すので、
+# 受けて 180 秒を過ぎた依頼の答えは必ず捨てられる（行えば常駐の巡を無駄に塞ぐだけ・監査 6.0.3 の軽い 1）。
+STALE_AFTER_SECONDS = 175
 
 
 def _push(person, names, credentials_path, completed, tables, results, level=FULL):
@@ -685,6 +686,7 @@ def _sync(person, names, credentials_path):
     if level < FULL:
         leftovers = [row for row in leftovers if "workspace" not in row]
     value, level = _push(person, names, credentials_path, [], tables, leftovers, level)
+    received = time.monotonic()   # 依頼を受けた時刻（下の STALE_AFTER_SECONDS の起点）
     if level > PLAIN:
         api_requests.delivered([row for row in leftovers if level == FULL or "workspace" not in row])
     actions = value.get("actions") if isinstance(value, dict) else None
@@ -700,20 +702,25 @@ def _sync(person, names, credentials_path):
         tables = _tables(person, credentials_path)
     # **終わった答えは待たずに上げる**（受入 6.0.2 の 1）。Worker は依頼を作ってから 180 秒で答えを受けなくなる。
     # 束の全部を行ってからまとめて上げていたので、重い読み（morning 111 秒）を 2〜3 本並べて呼ぶと束の全部が消えた。
-    # 1 本行って EARLY_PUSH_SECONDS を過ぎていれば、残りを行う前にそこまでの答えを上げる。
-    results, started = [], time.monotonic()
-    for index, item in enumerate(requests):
-        row = api_requests.handle(person, item, credentials_path)
-        if row:
-            results.append(row)
-        if (results and index < len(requests) - 1 and level > PLAIN
-                and time.monotonic() - started >= EARLY_PUSH_SECONDS):
+    # 次の依頼を行う前に、持っている答えを上げる（軽い答えを重い依頼の後ろで待たせない・監査 6.0.3 の軽い 2）。
+    # 上げるたびに鍵の表を引き直す（行っている間に取り消した鍵を載せ続けない・同 軽い 3）。
+    # 受けて STALE_AFTER_SECONDS を過ぎた依頼は行わない（印も置かない。Worker の行は自分で消える）。
+    results = []
+    for item in requests:
+        if results and level > PLAIN:
+            tables = _tables(person, credentials_path)
             early = api_requests.batch(results)
             _, level = _push(person, names, credentials_path, [], tables if level > PLAIN else None, early, level)
             if level > PLAIN:
                 api_requests.delivered([row for row in early if level == FULL or "workspace" not in row])
             results = results[len(early):]
-            started = time.monotonic()
+        if time.monotonic() - received >= STALE_AFTER_SECONDS:
+            continue
+        row = api_requests.handle(person, item, credentials_path)
+        if row:
+            results.append(row)
+    if results and level > PLAIN:
+        tables = _tables(person, credentials_path)
     sent = api_requests.batch(results)
     if completed or sent:
         _, level = _push(person, names, credentials_path, completed, tables if level > PLAIN else None, sent, level)

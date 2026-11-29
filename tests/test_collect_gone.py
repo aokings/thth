@@ -267,6 +267,22 @@ def test_ストーリーは消える前の22時間の刻みでもう1度読む(t
     assert collect_mod.STORY_MARKS_HOURS[-1] < collect_mod.STORY_LIFETIME_HOURS
 
 
+def test_Webhookの口座ではストーリーの返信の巡回を増やさない(tmp_path, isolated_account_factory, monkeypatch):
+    """監査 6.0.3 の軽い 4: 数は 22 時間を足すが、返信は Webhook で届く口座の減らした巡回のまま。"""
+    from thth import webhook as webhook_mod
+    monkeypatch.setattr(webhook_mod, "live", lambda *a, **k: True)
+    account = _account(tmp_path, isolated_account_factory)
+    state = accounts_mod.state_dir_for(account["name"])
+    sent_mod.write(state, post_id="931", text="", body_hash="h", sent_at="2026-11-29T05:00:00+09:00",
+                   story=True)                              # 7 時間前
+    adapter = Adapter()
+    adapter.WEBHOOK_REPLIES = True
+    assert _collect(account["name"], adapter)[0] == 0
+    assert "931" in adapter.insight_calls                    # 数は 1・6 時間で読む
+    assert "931" not in adapter.reply_calls                  # 返信は Webhook の巡回（1 時間の刻みは無い）
+    assert 1 not in collect_mod.WEBHOOK_REPLY_MARKS_HOURS
+
+
 # ---------------------------------------------------------------- 監査 6.0.2（11/29）
 
 @pytest.mark.parametrize("path_of", [lambda v: f"{v}/{IG_ID}", lambda v: f"{v}/{IG_ID}/insights"],

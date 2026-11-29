@@ -16,7 +16,7 @@ def _id(value):
 # kopicha の morning で `_relations` が 98 回・書の読みが 13 万回・43 秒かかっていた。書の中身は
 # (場所・inode・大きさ・更新の ns) が同じ間は同じなので、その間だけ読んだ形を使い回す（呼び手は形を書き換えない）。
 _PARSED: dict = {}
-_PARSED_MAX = 20000
+_PARSED_MAX = 4000
 
 
 def _parsed(path):

@@ -82,6 +82,7 @@ _GONE_RETRY_HOURS = (24, 72, 168)
 STORY_LIFETIME_HOURS = 24
 # ストーリーは 24 時間の刻みに届く前に消えるので、数と返信の刻みを 1・6・22 時間にする（監査 6.0.2 の
 # 軽い 4。6 時間が最後の数にならないよう、消える前にもう 1 度読む）。22 時間の数は 24 時間の比べには入らない。
+# 返信は Webhook で届いている口座では今までの巡回のまま（巡回を減らす決めと逆にしない・監査 6.0.3 の軽い 4）。
 STORY_MARKS_HOURS = [1, 6, 22]
 GONE_STATE_FILE = "collect_gone.json"
 # 確かめ直しの記録を残す長さ（日）。最後の確かめからこれより古い印は落とす（採取の窓より長く）。
@@ -999,7 +1000,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
         # 「部分的な成功は次の実行で埋まる」という約束に反していた。
         marks = due_marks(age_hours, _read_ndjson(insight_path), marks=insight_marks) if age_hours <= metric_window_days() * 24 else []
         reply_marks = due_marks(age_hours, _reply_fetches(reply_path),
-                                marks=STORY_MARKS_HOURS if is_story else reply_schedule) if age_hours <= collect_days * 24 else []
+                                marks=STORY_MARKS_HOURS if is_story and reply_schedule is REPLY_MARKS_HOURS else reply_schedule) if age_hours <= collect_days * 24 else []
         if not reply_marks:
             # 刻みで取る回は取り直さない（同じ回に 2 度読まない）。
             consider_follow(post_id=post_id, posted_at=posted_at, age_hours=age_hours,

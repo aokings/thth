@@ -302,37 +302,46 @@ def test_serveは段1の読む口と状態設定にも渡す(env):
     assert status["account"] == "alpha"
 
 
-def test_重い依頼のあとは残りを行う前に終わった答えを上げる(env, worker, monkeypatch):
-    """受入 6.0.2 の 1（11/29）: 束の全部を行ってからまとめて上げていたので、重い読みを 2〜3 本並べると
-    Worker の 180 秒を過ぎて束の全部が消えた。1 本で EARLY_PUSH_SECONDS を越えたら、そこまでを先に上げる。"""
-    first = worker.ask("draft_list", key_of(env))
-    second = worker.ask("draft_list", key_of(env))
-    third = worker.ask("draft_list", key_of(env))
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(activity.time, "monotonic", lambda: clock["now"])
+def test_次の依頼を行う前に終わった答えを上げる(env, worker, monkeypatch):
+    """受入 6.0.2 の 1・監査 6.0.3 の軽い 2（11/29）: 束の全部を行ってからまとめて上げていたので、重い読みを
+    2〜3 本並べると Worker の 180 秒を過ぎて束の全部が消えた。軽い答えも重い依頼の後ろで待たせない。"""
+    ids = [worker.ask("draft_list", key_of(env)) for _ in range(3)]
+    seen = []
     real = api_requests.handle
-    seen_before_third = {}
 
-    def slow(person, item, credentials_path):
-        if item["request_id"] == third:
-            seen_before_third.update({rid: rid in worker.results for rid in (first, second)})
-        out = real(person, item, credentials_path)
-        clock["now"] += activity.EARLY_PUSH_SECONDS + 1     # どの 1 本も重い
-        return out
+    def watch(person, item, credentials_path):
+        seen.append({rid: rid in worker.results for rid in ids})
+        return real(person, item, credentials_path)
 
-    monkeypatch.setattr(api_requests, "handle", slow)
+    monkeypatch.setattr(api_requests, "handle", watch)
     completed, pending = sync(env)
     assert pending is True
-    assert seen_before_third == {first: True, second: True}  # 3 本目を行う前に 1・2 本目は届いている
-    for rid in (first, second, third):
+    assert seen == [{ids[0]: False, ids[1]: False, ids[2]: False},
+                    {ids[0]: True, ids[1]: False, ids[2]: False},
+                    {ids[0]: True, ids[1]: True, ids[2]: False}]
+    for rid in ids:
         assert worker.result(rid) == {"account": "alpha", "drafts": []}
         assert len(worker.results[rid]) == 1                   # 二重に上げない
 
 
-def test_軽い依頼はまとめて最後に上げる(env, worker, monkeypatch):
+def test_受けて間に合わない依頼は行わない(env, worker, monkeypatch):
+    """監査 6.0.3 の軽い 1: 受けて 175 秒を過ぎた依頼は、行っても Worker が捨てる。行わず印も置かない。"""
     ids = [worker.ask("draft_list", key_of(env)) for _ in range(3)]
-    monkeypatch.setattr(activity.time, "monotonic", lambda: 1000.0)   # 時間が進まない
-    before = len(worker.bodies)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(activity.time, "monotonic", lambda: clock["now"])
+    real = api_requests.handle
+    ran = []
+
+    def slow(person, item, credentials_path):
+        ran.append(item["request_id"])
+        out = real(person, item, credentials_path)
+        clock["now"] += 100.0                                   # 1 本 100 秒
+        return out
+
+    monkeypatch.setattr(api_requests, "handle", slow)
     sync(env)
-    assert len(worker.bodies) - before == 2                    # 受け取る 1 回と、まとめて上げる 1 回
-    assert all(len(worker.results[rid]) == 1 for rid in ids)
+    assert ran == ids[:2]                                       # 3 本目は受けて 200 秒: 行わない
+    assert ids[2] not in worker.results
+    marks = list((env["root"] / "state/alpha/requests").glob("*.json"))
+    assert len(marks) == 2                                      # 行わなかった依頼の印は無い
+    assert activity.STALE_AFTER_SECONDS < 180
