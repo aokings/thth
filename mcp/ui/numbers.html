@@ -88,7 +88,43 @@ function field(root,label,value,cls){if(!present(value))return;
 }
 
 // 未提供の欄は補わず、structuredContent のみを表示する。
-function data(result){return result && result.structuredContent && typeof result.structuredContent==='object'?result.structuredContent:{};
+// リモート MCP（thth.me/mcp）は CLI の --json を output の下に包んで返す。画面が包みを開く（queue.html と同じ・第24 11/28）。
+var remote=false;
+function data(result){var sc=result && result.structuredContent && typeof result.structuredContent==='object'?result.structuredContent:{};
+  if(typeof sc.command==='string'&&typeof sc.workspace==='string'&&Object.prototype.hasOwnProperty.call(sc,'output')){remote=true;
+    return sc.output&&typeof sc.output==='object'&&!Array.isArray(sc.output)?sc.output:{};
+  }
+  return sc;
+}
+
+// リモートで VM の答えが遅いと pending と request_id が返る。間を置いて thth_result を同じ request_id で呼ぶ（6 回まで・読むだけ）。
+var REQUEST_ID=/^[A-Za-z0-9_-]{43}~[a-z][a-z0-9-]{0,31}$/,waits=0;
+function waitFor(sc){var message=document.getElementById('message');
+  remote=true;
+  if(!REQUEST_ID.test(sc.request_id)||waits>=6){message.textContent='答えがまだ来ません。少し置いてから、もう一度頼んでください。';
+    return;
+  }
+  waits++;
+  message.textContent='THTH のサーバーの答えを待っています。';
+  var sec=Math.min(Math.max(Number(sc.retry_after_seconds)||20,5),60);
+  setTimeout(function(){ththBridge.call('thth_result',{request_id:sc.request_id}).then(function(r){window.ththRender(r||{});
+    },function(){message.textContent='答えを取り出せませんでした。';
+    });
+  },sec*1000);
+}
+
+// 期間の釦の頼み。stdio は analytics_report（口座・日数は数）、リモートは thth_analytics_report（project・日数は文字）。
+function windowCall(d,day,comparison){
+  if(remote){var project=(d.filters||{}).project??(d.target_kind==='project'?d.target:null);
+    if(typeof project!=='string'||!/^[A-Za-z0-9_.:+,-]{1,64}$/.test(project))return null;
+    var args={project:project,window_days:String(day)};
+    if(comparison)args.compare_previous=true;
+    return ['thth_analytics_report',args];
+  }
+  if(typeof account!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(account))return null;
+  var a={account:account,window_days:day};
+  if(comparison)a.compare_previous=true;
+  return ['analytics_report',a];
 }
 
 var account=null,days=null,chosen=null,requestRevision=0;
@@ -100,9 +136,13 @@ function observeNumbers(d){
     var entry=source[name]||{},cell=(entry.value||{}).replies||{},value=cell.value||{};
     nodes[name]={unanswered_replies:{n:typeof value.n==='number'?value.n:null,denominator:typeof value.denominator==='number'?value.denominator:null,window_days:typeof (value.window||{}).days==='number'?value.window.days:null,cannot_say:[entry.cannot_say,cell.cannot_say].concat(Array.isArray(value.cannot_say)?value.cannot_say:[]).filter(function(v){return typeof v==='string';})}};
   });
-  return {report_type:'observe',by_account:nodes,cannot_say:[section.cannot_say].concat(Array.isArray(d.cannot_say)?d.cannot_say:[]).filter(function(v){return typeof v==='string';}),limitations:['朝の報告は未返信の数だけを表示しています。']};
+  return {report_type:'observe',target:d.target,target_kind:d.target_kind,by_account:nodes,cannot_say:[section.cannot_say].concat(Array.isArray(d.cannot_say)?d.cannot_say:[]).filter(function(v){return typeof v==='string';}),limitations:['朝の報告は未返信の数だけを表示しています。']};
 }
 window.ththRender=function(result){requestRevision++;
+  var sc=result&&result.structuredContent;
+  if(sc&&typeof sc==='object'&&sc.status==='pending'&&typeof sc.request_id==='string'){waitFor(sc);
+    return;
+  }
   var d=data(result);
   if(result.isError||d.error){
     document.getElementById('message').textContent='数字を読み込めませんでした。'+(typeof d.error==='string'?' '+d.error:'');
@@ -131,13 +171,14 @@ window.ththRender=function(result){requestRevision++;
     windows.appendChild(b);
   });
   [7,28,90].forEach(function(day){var b=el('button',days===day?'selected':'',day+' 日');
-    b.disabled=typeof account!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(account);
+    b.disabled=!windowCall(d,day,comparison);
     b.setAttribute('aria-pressed',String(days===day));
-    b.addEventListener('click',function(){b.disabled=true;
+    b.addEventListener('click',function(){var call=windowCall(d,day,comparison);
+      if(!call)return;
+      b.disabled=true;
       var callRevision=++requestRevision;
-      var args={account:account,window_days:day};
-      if(comparison)args.compare_previous=true;
-      ththBridge.call('analytics_report',args).then(function(r){if(callRevision===requestRevision)window.ththRender(r);},function(){if(callRevision!==requestRevision)return;b.disabled=false;
+      waits=0;
+      ththBridge.call(call[0],call[1]).then(function(r){if(callRevision===requestRevision)window.ththRender(r);},function(){if(callRevision!==requestRevision)return;b.disabled=false;
         document.getElementById('message').textContent='数字を読み直せませんでした。';
       });
     });
