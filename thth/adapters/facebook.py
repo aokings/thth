@@ -259,6 +259,10 @@ class AdapterError(base.AdapterError):
         self.code = code
 
 
+class PostGone(AdapterError, base.PostGone):
+    """Meta が id を「無い」と答えた（code 100・subcode 33）。`base.PostGone` として採取が間を空ける。"""
+
+
 def intent_error(manifest):
     """要求を 1 本も出す前に、この添付が Facebook ページに載るかだけを答える。
 
@@ -511,6 +515,17 @@ class FacebookAdapter(base.Adapter):
         err = graph_error(error)
         message = self._scrub(str(err.get("message") or error.reason or ""))[:170]
         code = err.get("code")
+        # **権限の判定より先に見る**（11/29 kopicha-ig）。subcode 33 の文面には「missing permissions」が
+        # 入り、(#10) Not enough viewers は code 10（権限系の表にある）で来る。どちらも鍵の欠けではない。
+        if code == 100 and err.get("error_subcode") == 33:
+            return PostGone(f"{what}: post_missing: Meta はこの id を「無い」と答えました（HTTP {error.code}・"
+                            "消えた・期限の切れたストーリーズ・この鍵から見えない、のどれか。Meta の答えだけでは"
+                            "決まりません）。鍵の権限の欠けではないので thth auth はやり直さなくてよいです",
+                            failure="definite", http_status=error.code, code=code)
+        if code == 10 and "not enough viewers" in message.lower():
+            return AdapterError(f"{what}: not_enough_viewers: 見た人がまだ少ないので Meta が数を出しません"
+                                "（HTTP 400・code 10）。権限の欠けではありません。見た人が増えると出ます",
+                                failure="definite", http_status=error.code, code=code)
         if permission and error.code < 500 and is_permission_error(err):
             return self._denied(permission, err, f"HTTP {error.code} {message}".strip())
         if code == _INVALID_TOKEN_CODE:

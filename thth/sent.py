@@ -51,7 +51,7 @@ def write(state_dir: str, *, post_id: str, text: str, body_hash: str, sent_at: s
           remote: dict | None = None, announces: str | None = None,
           article_url: str | None = None, retry_not_found: bool = False,
           crossed_quiet_hours: bool = False, share_to_instagram: bool = False,
-          seeds=None, share_to_instagram_status: str | None = None) -> str:
+          seeds=None, share_to_instagram_status: str | None = None, story: bool = False) -> str:
     """送った本文そのものを動かせない記録として保存する。返り値は書いたパス。
 
     `approved_fingerprint`（外部レビュー再々レビュー P1・1）は公開直前に固定した
@@ -119,6 +119,11 @@ def write(state_dir: str, *, post_id: str, text: str, body_hash: str, sent_at: s
         # 緊急の札（`urgent: true`・10/30）で静かな時間帯を越えて出した。越えたときだけ足す
         # （無ければ 1 バイトも変えない・`thth events` の `published` に出る）。
         data["crossed_quiet_hours"] = True
+    if story is True:
+        # Instagram のストーリーとして出した（`post_options.story`・11/29）。ストーリーは 24 時間で
+        # 媒体から消えるので、採取はこの印を見て 24 時間を過ぎたら取りに行かない（`collect`）。
+        # 真のときだけ足す（無ければ 1 バイトも変えない）。
+        data["story"] = True
     if share_to_instagram is True:
         # 計画 Meta 全部盛り M4: Threads の投稿を Instagram のストーリーズにも出した（真のときだけ足す）。
         data["share_to_instagram"] = True

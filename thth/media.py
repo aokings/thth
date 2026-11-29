@@ -374,6 +374,13 @@ ATTACHMENT_NONE='none'
 CAROUSEL='carousel'
 
 
+def is_story(manifest) -> bool:
+    """Instagram のストーリーとして出す manifest か（`post_options.story` が真）。sent の印に使う。"""
+    if not isinstance(manifest,dict):return False
+    options=manifest.get('post_options')
+    return isinstance(options,dict) and options.get('story') is True
+
+
 def attachment_kinds(manifest):
     """manifest から種類の list を作る（重複なし・昇順・空なら `['none']`）。"""
     if not manifest:return [ATTACHMENT_NONE]

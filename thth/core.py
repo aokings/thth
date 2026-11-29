@@ -1615,6 +1615,7 @@ def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, se
                         sent_at=posted_at, approved_fingerprint=expected_fingerprint, reply_to=post.reply_to,
                         resolved_from=resolved_from,
                         attachment_kinds=media_mod.attachment_kinds(manifest),
+                        story=media_mod.is_story(manifest),
                         goal=goal_value, goal_change=goal_change,
                         crossed_quiet_hours=bool(crossed_quiet_hours),
                         # 段 12 の 1: 原稿の `seeds:` を控える（承認の指紋には入れない・無ければ空）。
@@ -2416,6 +2417,7 @@ def _send_locked(account_name, account_cfg, state_dir, run_id, *, text, topic, r
                             # queue の 5 項目の指紋ではなく `--confirm` の digest を残す。
                             approved_fingerprint=digest, reply_to=post.reply_to,
                             attachment_kinds=media_mod.attachment_kinds(manifest),
+                            story=media_mod.is_story(manifest),
                             goal=goal_value,
                             **_link_urls_kwargs(manifest),
                             **({"media":result.media} if result.media else {}),

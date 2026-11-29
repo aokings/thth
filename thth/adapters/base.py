@@ -185,6 +185,17 @@ class PostUnreadable(AdapterError):
     """
 
 
+class PostGone(AdapterError):
+    """**媒体がその投稿を「無い」と答えた**（Meta の HTTP 400・code 100・subcode 33 など）。
+
+    消えた・期限の切れたストーリーズ・この鍵から見えない、のどれかで、媒体の答えだけでは
+    決まらない。**権限の欠け（`PermissionMissing`）とは分ける**——subcode 33 の文面には
+    「missing permissions」が入るので、文面で権限と読むと `thth auth` へ誤って案内する
+    （11/29 kopicha-ig の 3 本・鍵には instagram_basic が乗っていた）。採取は次の回に
+    すぐ取り直さず、間を空けて確かめる（`collect._GONE_RETRY_HOURS`）。
+    """
+
+
 class ScopeMissing(AdapterError):
     """**この操作に要る scope がトークンに無いと分かっている**（設計 3.15.0 §3・
     Mastodon の `write:favourites`・X の `like.write`）。
