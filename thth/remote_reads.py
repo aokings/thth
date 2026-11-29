@@ -13,7 +13,8 @@ AI のどちらも読めなかった（コネクタで morning kopicha --counts-
 - それでも `budget` 字を超えるときは、入れ子を浅くし（`depth` の深さの入れ物を落とし、落とした所に
   `_depth_cut` で数を書く。数そのものは浅い所にあるので、落ちるのは中央値の広がりから）、並びの上限を
   5→2→0 と下げる（`STEPS` の順。命令ごとに数の深さが違うので順を分ける）。なお超えれば、一番上の欄
-  （`KEEP_TOP`）と口座の名前だけにして `compact.overflow` を立てる。どこで切っても JSON の形を保つ。
+  （`KEEP_TOP`）と口座の名前だけにして `compact.overflow` を立てる。一番上の欄そのものが大きければ
+  `{schema, compact: {overflow, full}}` だけを返す。どこで切っても JSON の形を保つ。
 - 全部の欄が要るときは VM で同じ命令を `--json` で打つ（`compact.full`）。
 
 数は 1 つも作り直さない（落とす・切るだけ）。数を足した「残りの数」は並びの長さだけ。
@@ -116,6 +117,9 @@ def compact(payload, command: str, budget: int = BUDGET):
     while _size(out) > budget and out.get("account_names"):
         out["account_names"].pop()
         out["account_names_omitted"] = out.get("account_names_omitted", 0) + 1
+    if _size(out) > budget:
+        # 一番上の欄（marked・periods・filters など）そのものが大きいとき。名と逃げ道だけ（監査 6.0.2 の軽い 2）。
+        return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL[command]}}
     return out
 
 

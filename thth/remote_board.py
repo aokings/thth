@@ -9,7 +9,8 @@ JSON として読めなくなった。切れた答えは Worker が文字のま�
   `cannot_say`）は先頭 `LIST_MAX` 件にして、切ったら `<欄>_more` に残りの数を書く。
 - 一番上は `TOP_KEYS` だけ（台帳の置き場・道具の版の細部・見張りの全体は落とす）。
 - それでも `budget` 字を超えるときは、後ろの口座の行を `account` と `error` だけにし、なお超えれば行を落として
-  `accounts_omitted` に数を書く。どこで切っても JSON の形を保つ。
+  `accounts_omitted` に数を書く。一番上の欄そのものが大きければ `{schema, compact: {overflow, full}}` だけを返す。
+  どこで切っても JSON の形を保つ。
 - 全部の欄が要るときは VM で `thth board --json` を打つ（`compact.full` に書く）。
 """
 from __future__ import annotations
@@ -96,6 +97,9 @@ def compact(board, budget: int = BUDGET) -> dict:
     while _size(out) > budget and rows:
         rows.pop()
         out["accounts_omitted"] = out.get("accounts_omitted", 0) + 1
+    if _size(out) > budget:
+        # 一番上の欄（running・落ちたレーンの行など）そのものが大きいとき。名と逃げ道だけ（監査 6.0.2 の軽い 2）。
+        return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL}}
     return out
 
 

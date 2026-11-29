@@ -176,3 +176,18 @@ def test_CLIのレーンでも上限を超えれば小さな形(main_world, monk
                                              "argv": ["morning", "--json", "--", "alphaproj"]})
     assert got["truncated"] is False
     assert json.loads(got["stdout"])["schema"] == "thth.read.remote/1"
+
+
+@pytest.mark.parametrize("command,payload,big", [
+    ("analytics-report", _snapshot(accounts=2, posts=3), "periods"),
+    ("morning", _morning(accounts=2, items=3), "marked"),
+])
+def test_一番上の欄そのものが大きくても上限に収まる(command, payload, big):
+    """監査 6.0.2 の軽い 2: 最後の逃げ道が一番上の欄をそのまま写すので、そこが大きいと上限を超えた。"""
+    from thth import remote_reads
+    payload = {**payload, big: {"x": "大" * 125000}}
+    small = remote_reads.compact(payload, command)
+    text = json.dumps(small, ensure_ascii=False, separators=(",", ":"))
+    assert len(text) <= remote_reads.BUDGET
+    assert small == {"schema": "thth.read.remote/1",
+                     "compact": {"overflow": True, "full": remote_reads.FULL[command]}}
