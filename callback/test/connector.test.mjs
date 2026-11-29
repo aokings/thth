@@ -316,6 +316,31 @@ test('fence 3: write tools need the first step on this connection; the second st
   assert.equal(content(await a2).output.approved,true);
 });
 
+test('fence 3b: the real CLI first step of approve answers rc 1 (not a refusal); it still opens the second step and is not an error',async()=>{
+  // cli.py の cmd_approve は 1 段目を rc 1 で終える（断りではない）。rc 0 だけを見ていた間は、コネクタの 2 段目が
+  // いつも confirm_required で断られた（承認の画面を作るときに見つけた・設計_承認の画面 7）。
+  const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
+  const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);
+  const digest='f'.repeat(12);
+  const stage1=JSON.stringify({approved:false,not_until_confirmed:true,status:'confirm_required',command:'approve',account,
+    confirm:digest,bundle_digest:digest,files:[{file:'queue/a.md',account,publish_at:'2026-12-01T19:00:00+09:00',text:'本文',digest}]});
+  const a1=callTool(tokens.access_token,'thth_approve',{account,files:['queue/a.md']});
+  await vmAnswer(p,tables,{command:'approve',rc:1,stdout:stage1,stderr:'',truncated:false,workspace:ws});
+  const r1=await a1;
+  assert.notEqual(r1.isError,true,"the first step is not an error");
+  assert.equal(content(r1).output.status,'confirm_required');
+  const a2=callTool(tokens.access_token,'thth_approve',{account,files:['queue/a.md'],confirm:digest});
+  const i2=await vmAnswer(p,tables,{command:'approve',rc:0,stdout:'{"approved":true}',stderr:'',truncated:false,workspace:ws});
+  assert.deepEqual(i2.body.argv,['approve','--account='+account,'--confirm='+digest,'--json','--','queue/a.md']);
+  assert.equal(content(await a2).output.approved,true);
+  // rc 1 でも 1 段目の答えでなければ（本物の断り）、2 段目は開かず、誤りのまま。
+  const b1=callTool(tokens.access_token,'thth_approve',{account,files:['queue/b.md']});
+  await vmAnswer(p,tables,{command:'approve',rc:1,stdout:'{"approved":false,"problems":["lint"]}',stderr:'',truncated:false,workspace:ws});
+  assert.equal((await b1).isError,true);
+  assert.equal(content(await callTool(tokens.access_token,'thth_approve',{account,files:['queue/b.md'],confirm:digest})).error,'confirm_required');
+});
+
+
 test('revocation: the owner page and RFC 7009 drop the connector (401 at the next call) and ask the VM to revoke the lane key',async()=>{
   const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
   const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);
