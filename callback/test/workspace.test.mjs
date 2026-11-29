@@ -192,3 +192,51 @@ test('lane login start: closed fields only; a workspace needs a lane',async()=>{
   const {code}=await begin();
   const html=await(await page(code)).text();assert.ok(html.includes('name="account"')&&!html.includes('name="owner"'));
 });
+
+// 段 T2（鍵と媒体の結び付き）: login/start に省いてよい欄 `medium` を 1 つ足す。権威は VM（その括りの媒体か）。
+test('T2: lane login with a medium: start accepts it, the page and the poll stay the same, the VM gets the medium',async()=>{
+  const owner=await person(),ws=workspace(),{code,token}=await begin({lane:'kopicha-sns',workspace:ws,medium:'kopicha'});
+  const html=await(await page(code)).text();
+  assert.ok(html.includes(ws)&&html.includes('kopicha-sns')&&html.includes('name="owner"'));
+  assert.equal((await allow(code,{owner:owner.id,secret:owner.secret})).status,200);
+  const got=await(await poll(code,token)).json();sensitive.push(got.key);
+  assert.deepEqual({...got,key:undefined},{key:undefined,owner:owner.id,lane:'kopicha-sns',workspace:ws});
+  assert.deepEqual((await sync(owner,{keys:[]},'3.14')).actions,[]);
+  const {actions}=await sync(owner);
+  assert.deepEqual(actions.map(({id,...a})=>a),[{kind:'lane_key',workspace:ws,lane:'kopicha-sns',sha256:hash(got.key),medium:'kopicha'}]);
+  // 括りを名指さない login にも付く。
+  const other=await person(),second=await begin({lane:'asmon-kanto-data',medium:'asmon-kanto'});
+  assert.equal((await allow(second.code,{owner:other.id,secret:other.secret})).status,200);
+  sensitive.push((await(await poll(second.code,second.token)).json()).key);
+  const more=(await sync(other)).actions;
+  assert.equal(more[0].workspace,null);assert.equal(more[0].medium,'asmon-kanto');
+});
+
+test('T2: without a medium the three old shapes answer exactly as before and no medium field appears anywhere',async()=>{
+  for(const extra of [{},{lane:'gamma-desk'},{lane:'gamma-desk',workspace:'garden'}]){
+    const code=newCode(),r=await start({code_hash:hash(code),poll_token_hash:hash(opaque()),...extra});
+    assert.equal(r.status,202);
+    const body=await r.json();
+    assert.deepEqual(Object.keys(body),['url','expires_at']);
+    assert.equal(body.url,ORIGIN+'/login/');
+    const row=(await control('login',hash(code)));
+    assert.ok(!JSON.stringify(row).includes('medium'),JSON.stringify(row));
+  }
+  const owner=await person(),{code,token}=await begin({lane:'gamma-desk'});
+  assert.equal((await allow(code,{owner:owner.id,secret:owner.secret})).status,200);
+  sensitive.push((await(await poll(code,token)).json()).key);
+  const {actions}=await sync(owner);
+  assert.deepEqual(Object.keys(actions[0]),['id','kind','workspace','lane','sha256']);
+  assert.ok(!JSON.stringify(await control('person',owner.id)).includes('medium'));
+});
+
+test('T2: the medium is a closed field: bad shapes, a medium without a lane, and extra fields are 400',async()=>{
+  const bad=async extra=>(await start({code_hash:hash(newCode()),poll_token_hash:hash(opaque()),...extra})).status;
+  assert.equal(await bad({medium:'kopicha'}),400);
+  assert.equal(await bad({workspace:'garden',medium:'kopicha'}),400);
+  for(const medium of ['Kopicha','-kopicha','kopicha/x','',7,null,'a'.repeat(65)])
+    assert.equal(await bad({lane:'ok',medium}),400,String(medium));
+  assert.equal(await bad({lane:'ok',medium:'kopicha',extra:1}),400);
+  assert.equal(await bad({lane:'ok',medium:'a'.repeat(64)}),202);
+  assert.equal(await bad({lane:'ok',workspace:'garden',medium:'media-hub'}),202);
+});

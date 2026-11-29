@@ -357,7 +357,7 @@ class Login:
         return 200, self.outcome
 
 
-def _login(monkeypatch, home, outcome, answer=None, argv=("login", "--lane", LANE, "--no-browser")):
+def _login(monkeypatch, home, outcome, answer=None, argv=("login", "--lane", LANE, "--medium", "gamma", "--no-browser")):
     from thth import cli, remote
     fake = Login(outcome)
     monkeypatch.setattr(remote, "_login_exchange", fake)
@@ -392,10 +392,11 @@ def test_lane_login_says_why_the_key_was_not_made(home, monkeypatch, capsys, rea
 def test_lane_login_with_workspace_passes_it_and_catches_a_mismatch(home, monkeypatch, capsys):
     done = {"outcome": "done", "reason": None, "workspace": "garden", "account": "gamma-garden"}
     rc, fake, _ = _login(monkeypatch, home, done, {"workspace": "orchard"},
-                         argv=("login", "--lane", LANE, "--workspace", "garden", "--no-browser"))
+                         argv=("login", "--lane", LANE, "--workspace", "garden", "--medium", "gamma",
+                               "--no-browser"))
     assert fake.starts[0]["workspace"] == "garden"
     assert rc == 2 and "workspace_mismatch" in capsys.readouterr().err
-    rc, *_ = _login(monkeypatch, home, done, None, argv=("login", "--lane", LANE, "--workspace", "meadow",
+    rc, *_ = _login(monkeypatch, home, done, None, argv=("login", "--lane", LANE, "--medium", "gamma", "--workspace", "meadow",
                                                          "--no-browser"))
     assert rc == 2 and "workspace_mismatch" in capsys.readouterr().err
 

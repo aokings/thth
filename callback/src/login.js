@@ -22,6 +22,8 @@ import {HASH_PATTERN,digest,reply} from './relay.js';
 
 // 大文字と数字から紛らわしい字（0 O 1 I L）を除いた 31 字。表示は XXXX-XXXX。
 export const CODE_ALPHABET='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+// 媒体の名（段 T2・VM の `workspaces_map.MEDIUM_RE` と同じ形）。レーンの鍵に 1 つ添えてよい（秘密でない）。
+export const MEDIUM=/^[a-z0-9][a-z0-9-]{0,63}$/;
 export const LOGIN_CODE=/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
 const POLL_BEARER=/^Bearer ([A-Za-z0-9_-]{43})$/;
 const TITLE='THTH このデバイスにキーを渡す';
@@ -41,14 +43,17 @@ export async function loginApiRequest(request,env,url){
       let body;
       try{body=JSON.parse(await boundedBody(request,1024));}catch{return reply(400,{error:'invalid_request'});}
       const shape=body!==null&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join(','):'';
-      if(!['code_hash,poll_token_hash','code_hash,lane,poll_token_hash','code_hash,lane,poll_token_hash,workspace'].includes(shape)||
+      // 段 T2: レーンの鍵には媒体（秘密でない名）を 1 つ足してよい（無ければ今の 3 組のまま・答えも同じ）。
+      if(!['code_hash,poll_token_hash','code_hash,lane,poll_token_hash','code_hash,lane,poll_token_hash,workspace',
+           'code_hash,lane,medium,poll_token_hash','code_hash,lane,medium,poll_token_hash,workspace'].includes(shape)||
          typeof body.code_hash!=='string'||!HASH_PATTERN.test(body.code_hash)||
          typeof body.poll_token_hash!=='string'||!HASH_PATTERN.test(body.poll_token_hash)||
          'lane' in body&&(typeof body.lane!=='string'||!LANE.test(body.lane))||
-         'workspace' in body&&(typeof body.workspace!=='string'||!WORKSPACE.test(body.workspace)))return reply(400,{error:'invalid_request'});
+         'workspace' in body&&(typeof body.workspace!=='string'||!WORKSPACE.test(body.workspace))||
+         'medium' in body&&(typeof body.medium!=='string'||!MEDIUM.test(body.medium)))return reply(400,{error:'invalid_request'});
       // `connector-` で始まる名は AI のコネクタの同意の頁だけが付ける（古い CLI からも作らせない・Mac の CLI と同じ断り）。
       if(typeof body.lane==='string'&&body.lane.startsWith('connector-'))return reply(400,{error:'lane_reserved'});
-      const started=await loginStub(env,body.code_hash).start(body.poll_token_hash,body.lane??null,body.workspace??null);
+      const started=await loginStub(env,body.code_hash).start(body.poll_token_hash,body.lane??null,body.workspace??null,body.medium??null);
       if(started.status!==200)return reply(started.status,started.body);
       return reply(202,{url:url.origin+'/login/',expires_at:new Date(started.body.expires_at).toISOString()});
     }
@@ -153,7 +158,7 @@ export async function loginRequest(request,env,url){
     const form=new URLSearchParams(await boundedBody(request,2048));
     const state=await stub.state();
     if(state.status!==200)return unusable(state.status===404?404:410);
-    if(state.body.lane)return laneAllow(stub,env,code,form,state.body.lane,state.body.workspace);
+    if(state.body.lane)return laneAllow(stub,env,code,form,state.body.lane,state.body.workspace,state.body.medium??null);
     if([...form.keys()].sort().join(',')!=='account,secret')return reply(400,{error:'invalid_request'});
     const name=form.get('account');
     // アカウント名の形が違えば照合に進まない（Login の状態も変えない）。
@@ -180,7 +185,7 @@ export async function loginRequest(request,env,url){
 }
 
 // レーンの鍵の許可（括りの段 2）。form は持ち主の名前と secret だけ（口座の form の欄は受けない）。
-async function laneAllow(stub,env,code,form,lane,workspace){
+async function laneAllow(stub,env,code,form,lane,workspace,medium=null){
   if([...form.keys()].sort().join(',')!=='owner,secret')return reply(400,{error:'invalid_request'});
   const name=form.get('owner');
   if(!PERSON.test(name))return laneRefused(code,lane,workspace);
@@ -188,7 +193,7 @@ async function laneAllow(stub,env,code,form,lane,workspace){
   if(claimed.status===409)return busy();
   if(claimed.status!==200)return unusable(claimed.status===404?404:410);
   let issued;
-  try{issued=await (await personStub(env,name)).laneIssue(form.get('secret'),workspace,lane);}
+  try{issued=await (await personStub(env,name)).laneIssue(form.get('secret'),workspace,lane,true,medium);}
   catch{issued={status:503};}
   if(issued.status!==200){
     await stub.release();

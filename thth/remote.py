@@ -53,6 +53,8 @@ LANE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,80}\Z")
 CONNECTOR_LANE = "connector-"   # コネクタの同意の頁だけが付けるレーンの名の頭（server_passthrough.CONNECTOR_LANE と同じ）
 # 括りの名（`accounts.WS_NAME` と同じ形）。
 WORKSPACE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
+# 媒体の名（段 T2・`workspaces_map.MEDIUM_RE` と同じ形）。
+MEDIUM_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 
 
 def lanes_dir() -> str:
@@ -174,10 +176,19 @@ def cmd_login(args) -> int:
     workspace = getattr(args, "workspace", None)
     if workspace is not None and (current_lane() is None or not WORKSPACE_NAME.fullmatch(workspace)):
         return _fail("workspace_name_invalid", "`--workspace <括り>` は `--lane <レーン>` と一緒に、括りの名の形で付けてください")
+    medium = getattr(args, "medium", None)
+    if medium is not None and (current_lane() is None or args.stdin or getattr(args, "paste", False)
+                               or not MEDIUM_NAME.fullmatch(medium)):
+        return _fail("lane_medium_invalid", "`--medium <媒体>` は `--lane <レーン>` と一緒に、ブラウザで許す login で、"
+                     "媒体の名の形（英小文字・数字・`-`）で付けてください")
     if not args.stdin and not getattr(args, "paste", False):
         if current_lane() is not None:
+            if medium is None:
+                medium, refused = _choose_medium(current_lane(), workspace)
+                if refused is not None:
+                    return refused
             return _browser_login(url, open_browser=not getattr(args, "no_browser", False),
-                                  lane=current_lane(), workspace=workspace)
+                                  lane=current_lane(), workspace=workspace, medium=medium)
         return _browser_login(url, open_browser=not getattr(args, "no_browser", False))
     if args.stdin:
         key = sys.stdin.readline().strip()
@@ -201,6 +212,48 @@ def cmd_login(args) -> int:
     print(f"保存しました: {path}（{url}）")
     print("確かめるには: thth account status <口座>")
     return 0
+
+
+def _guess_medium(lane, workspace):
+    """レーンの名の頭が対応表の媒体に当たれば、その媒体（段 T2）。当たらない・2 つ以上当たる・表が無ければ None。
+
+    対応表は VM の 1 枚で、Mac の側には写しを持たない（約束 §1）。手元に表がある機械（VM の上で打つとき）だけ当てる。
+    当てた媒体も VM がもう一度対応表で確かめる（権威は VM）。
+    """
+    from . import workspaces_map, ws_admin
+    try:
+        table = workspaces_map.load(ws_admin.map_path())
+    except Exception:  # noqa: BLE001 — 根の無い機械・壊れた表: 当てずに聞く（断りは VM が出す）
+        return None
+    if not table.present:
+        return None
+    hits = [m for m, ws in table.media.items()
+            if (lane == m or lane.startswith(m + "-")) and (workspace is None or ws == workspace)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _choose_medium(lane, workspace):
+    """`--medium` が無いとき: レーンの名の頭から当てる → 当たらなければ端末で聞く → 端末でなければ断る。
+
+    戻り値は (媒体, None) か (None, 断りの rc)。
+    """
+    guessed = _guess_medium(lane, workspace)
+    if guessed is not None:
+        print(f"媒体: {guessed}（レーンの名の頭から当てました。違えば `--medium <媒体>` を付けて打ち直してください）",
+              flush=True)
+        return guessed, None
+    if not sys.stdin.isatty():
+        return None, _fail("medium_required", f"レーン {lane} の媒体が決まりません。"
+                           f"`thth login --lane {lane} --medium <媒体>` を付けて打ち直してください")
+    try:
+        answer = input("このレーンの媒体の名前（hub の project・h2d の owner と同じ綴り）: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("", file=sys.stderr)
+        return None, _fail("login_cancelled")
+    if not MEDIUM_NAME.fullmatch(answer):
+        return None, _fail("medium_required", f"媒体の名の形ではありません。"
+                           f"`thth login --lane {lane} --medium <媒体>` を付けて打ち直してください")
+    return answer, None
 
 
 def _open_browser(page) -> bool:
@@ -235,7 +288,7 @@ def _sha256(text) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _browser_login(url, *, open_browser=True, lane=None, workspace=None) -> int:
+def _browser_login(url, *, open_browser=True, lane=None, workspace=None, medium=None) -> int:
     """ブラウザ式の `thth login`（設計 3.14.2 §2）。鍵は受け取ったらすぐ伏せる対象に入れ、画面には出さない。
 
     `lane` があればレーンの鍵（括りの段 2）: start に括りとレーンの名（秘密でない）を足し、ブラウザでは持ち主の名前と
@@ -250,6 +303,8 @@ def _browser_login(url, *, open_browser=True, lane=None, workspace=None) -> int:
         payload["lane"] = lane
         if workspace is not None:
             payload["workspace"] = workspace
+        if medium is not None:
+            payload["medium"] = medium   # 段 T2: VM が対応表でその括りの媒体かを確かめ、鍵の隣に控える
     status, value = _login_exchange("POST", url + "/api/v1/login/start", {}, payload)
     if status is None:
         return _fail("remote_unavailable", "thth.me に届きませんでした。網を確かめてもう一度"
@@ -266,7 +321,7 @@ def _browser_login(url, *, open_browser=True, lane=None, workspace=None) -> int:
     else:
         print("（ブラウザが開かなければ上の URL を開いてください）", flush=True)
     if lane is not None:
-        print(f"待っています…（レーン {lane}・括り {workspace or '持ち主の括り（1 つのとき）'}。"
+        print(f"待っています…（レーン {lane}・媒体 {medium or '—'}・括り {workspace or '持ち主の括り（1 つのとき）'}。"
               "持ち主の名前と持ち主の secret を入れて「許可する」を押す）", flush=True)
     else:
         print("待っています…（口座名と口座の secret を入れて「この機械に鍵を渡す」を押す）", flush=True)
@@ -294,7 +349,7 @@ def _browser_login(url, *, open_browser=True, lane=None, workspace=None) -> int:
     if lane is not None:
         if not isinstance(key, str) or not KEY.fullmatch(key):
             return _fail("login_failed", "thth.me の答えが鍵の形ではありません。`thth login --lane` をやり直してください")
-        return _lane_login_finish(url, code, poll_token, key, lane, workspace, value.get("owner"))
+        return _lane_login_finish(url, code, poll_token, key, lane, workspace, value.get("owner"), medium)
     if not isinstance(key, str) or not KEY.fullmatch(key) or not isinstance(account, str) \
             or not ACCOUNT_NAME.fullmatch(account):
         return _fail("login_failed", "thth.me の答えが鍵の形ではありません。`thth login` をやり直してください")
@@ -313,7 +368,7 @@ LANE_OUTCOME_SECONDS = 120   # VM が sync で鍵を作るまで待つ最長（�
 LANE_CONFIRM_TRIES = 3
 
 
-def _lane_login_finish(url, code, poll_token, key, lane, workspace, owner) -> int:
+def _lane_login_finish(url, code, poll_token, key, lane, workspace, owner, medium=None) -> int:
     """レーンの鍵を受け取ったあと: VM が鍵を作ったかを待ち、保存し、確かめの頼みを 1 回打つ（括りの段 2）。"""
     target = url + "/api/v1/login/poll/" + code
     deadline = _clock() + LANE_OUTCOME_SECONDS
@@ -350,6 +405,10 @@ def _lane_login_finish(url, code, poll_token, key, lane, workspace, owner) -> in
               "issued_at": jst_iso_now(), "issuer": "thth.me"}
     if isinstance(owner, str) and ACCOUNT_NAME.fullmatch(owner):
         record["owner"] = owner
+    if medium is not None:
+        # 表示のための控え（段 T2）。権威は VM の控え（`lane-media.json`）。手元の読み手（`load`）は url と key しか
+        # 取らないので、古い CLI もこのファイルを読める。
+        record["medium"] = medium
     try:
         secrets_fs.atomic_write_json(path, record, mode=0o600, dir_mode=0o700)
     except OSError as exc:
@@ -368,7 +427,7 @@ def _lane_login_finish(url, code, poll_token, key, lane, workspace, owner) -> in
     if answer.get("workspace") != chosen:
         return _fail("workspace_mismatch", f"鍵のファイルの括り {chosen} と、VM が答えた括りが違います")
     print(f"保存しました: {path}")
-    print(f"鍵は VM で生きています: 括り {chosen}・レーン {lane}・持ち主 {answer.get('owner')}・口座 {answer.get('accounts')} 個"
+    print(f"鍵は VM で生きています: 括り {chosen}・レーン {lane}{'・媒体 ' + medium if medium else ''}・持ち主 {answer.get('owner')}・口座 {answer.get('accounts')} 個"
           f"（{'書いてよい' if answer.get('writes') else '読むだけ'}）")
     print(f"使い方: thth --lane {lane} board")
     return 0
@@ -379,6 +438,7 @@ _LANE_REASONS = {
     "workspace_not_owned": "その括りの持ち主ではありません（または、その名の括りはありません）",
     "workspace_required": "持ち主の括りが 2 つ以上あります。`--workspace <括り>` で選んでください",
     "workspace_has_no_accounts": "その括りにはまだ口座がありません",
+    "medium_not_in_workspace": "その媒体は、鍵を結び付ける括りの物ではありません",
 }
 
 
@@ -2138,6 +2198,9 @@ def register(sub) -> None:
                         "ブラウザでは括りの持ち主の名前と持ち主の secret で許す")
     p.add_argument("--workspace", default=None,
                    help="--lane と一緒に: 鍵を結び付ける括り（持ち主の括りが 1 つなら要らない）")
+    p.add_argument("--medium", default=None,
+                   help="--lane と一緒に: このレーンの媒体（hub の project・h2d の owner と同じ綴り）。"
+                        "無ければレーンの名の頭から当て、当たらなければ聞く")
     p.set_defaults(func=cmd_login)
     q = sub.add_parser("logout", help="保存した thth.me の鍵を消す")
     q.add_argument("--lane", default=None, help="そのレーンの鍵だけを消す")

@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {TTL,VIEW_MAX,LIST_LOCK_MS,ITERATIONS,PERSON,WORKSPACE,LANE,fail,fields,opaque,verifier,equal,unb64,API_HANDOFF_MAX,API_HANDOFF_BYTES} from './person.js';
 import {HASH_PATTERN,STATE_PATTERN,digest} from './relay.js';
+import {MEDIUM} from './login.js';
 // 3.13.0: 承認ページの session（ApprovalSession）と承認待ちの一覧は無い。残るのは所有者（person）の
 // secret の照合・/activity・アカウントごとの束（退会・添付の後始末）。名前は段 2 で改める。
 
@@ -201,7 +202,8 @@ export class Person extends AtomicObject {
         .filter(a=>a.status==='pending'&&a.expires_at>now&&(lanes||a.kind!=='lane_key'&&a.kind!=='lane_revoke')).sort((a,b)=>a.created_at-b.created_at)
         .map(a=>{
           // 読むだけのレーンの鍵（段 K）だけ `writes: false` を付ける（書いてよい鍵は段 2 の形のまま）。
-          if(a.kind==='lane_key'){const out={id:a.id,kind:a.kind};for(const k of LANE_EXTRA)out[k]=a[k]??null;if(a.writes===false)out.writes=false;return out;}
+          // 媒体（段 T2）は login が添えたときだけ付ける（無ければ段 2 の形のまま。欄を知らない古い VM は形の違う頼みとして断る）。
+          if(a.kind==='lane_key'){const out={id:a.id,kind:a.kind};for(const k of LANE_EXTRA)out[k]=a[k]??null;if(a.writes===false)out.writes=false;if(typeof a.medium==='string')out.medium=a.medium;return out;}
           if(a.kind==='lane_revoke'){const out={id:a.id,kind:a.kind};for(const k of LANE_REVOKE_EXTRA)out[k]=a[k]??null;return out;}
           const out={id:a.id,account:a.account,kind:a.kind};for(const k of ACTION_EXTRA[a.kind])out[k]=a[k];return out;});
       if(!('keys' in body))return {status:200,body:{status:'synced',actions}};
@@ -266,10 +268,12 @@ export class Person extends AtomicObject {
   // 口座の要約は要らない（持ち主が口座を 1 つも持たない括りもある）。括りの持ち主かは VM が対応表で決める
   // （Worker は括りと持ち主の対応を持たない）。bearer は呼んだ Worker に 1 度だけ返し、ここには hash だけ。
   // `writes=false` は読むだけの鍵（段 K: コネクタの同意の頁で「読むだけ」を選んだとき）。
-  async laneIssue(secret,workspace,lane,writes=true){
+  // `medium`（段 T2）は `thth login --lane … --medium …` が添えた媒体の名。権威は VM（その括りの媒体かを対応表で確かめる）。
+  async laneIssue(secret,workspace,lane,writes=true,medium=null){
     if(!(workspace===null||typeof workspace==='string'&&WORKSPACE.test(workspace))||typeof lane!=='string'||!LANE.test(lane)||typeof writes!=='boolean')return fail();
+    if(!(medium===null||typeof medium==='string'&&MEDIUM.test(medium)))return fail();
     const bearer=opaque(),sha256=await digest(bearer);
-    const result=await this.confirmed(secret,null,now=>this.place({kind:'lane_key',workspace,lane,...(writes?{}:{writes:false})},sha256,now));
+    const result=await this.confirmed(secret,null,now=>this.place({kind:'lane_key',workspace,lane,...(writes?{}:{writes:false}),...(medium===null?{}:{medium})},sha256,now));
     if(result.status!==200)return result;
     await this.wake(this.now()+ACTION_TTL);
     return {status:200,body:{action:result.body.id,bearer}};

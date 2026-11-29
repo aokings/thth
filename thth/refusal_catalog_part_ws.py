@@ -112,6 +112,28 @@ ENTRIES = {
         "command": "thth login --lane <レーン> --workspace <括り>",
         "better": "口座を足すときに、どのレーンが使うかを入口の文書に書いておくと、login の順が決まります。",
         "doors": ("remote",), "since": _SINCE},
+    # 段 T2（鍵と媒体の結び付き・設計 第2版 §2.2）
+    "medium_not_in_workspace": {
+        "kind": "refusal",
+        "why": "名指しした媒体は、鍵を結び付ける括りの物ではありません（対応表に、その括りの媒体として載っていません）。VM は鍵を作っていません。",
+        "fix": "その括りの媒体の名で `--medium` を付けて、login をやり直してください。括りの媒体は管理者が `thth admin ws show <括り>` で見られます。",
+        "command": "thth login --lane <レーン> --medium <媒体> --workspace <括り>",
+        "better": "レーンの名を `<媒体>-<レーン>` にしておくと、次から `--medium` を付けずに媒体が決まります（VM の上で打つとき）。",
+        "doors": ("remote",), "since": _SINCE},
+    "medium_required": {
+        "kind": "refusal",
+        "why": "このレーンの鍵をどの媒体に結び付けるか決まりません（`--medium` が無く、端末で聞くこともできません）。鍵は頼んでいません。",
+        "fix": "`--medium <媒体>` を付けて打ち直してください。媒体の名は hub の project・h2d の owner と同じ綴りです。",
+        "command": "thth login --lane <レーン> --medium <媒体>",
+        "better": "レーンの入口の文書に `thth login --lane <レーン> --medium <媒体>` を 1 行書いておくと、次の login で迷いません。",
+        "doors": ("remote",), "since": _SINCE},
+    "lane_medium_invalid": {
+        "kind": "refusal",
+        "why": "`--medium` の付け方が違います（`--lane` が無い・貼る道で付けた・媒体の名の形でない、のどれか）。何も保存していません。",
+        "fix": "`--lane <レーン>` と一緒に、ブラウザで許す login で、英小文字・数字・`-` の媒体の名を付けてください。",
+        "command": "thth login --lane <レーン> --medium <媒体>",
+        "better": "媒体の名は repo の名前と同じ綴りにすると、hub と h2d が同じ媒体を引けます。",
+        "doors": ("remote",), "since": _SINCE},
     "lane_key_unconfirmed": {
         "kind": "refusal",
         "why": "受け取った鍵が VM で生きたことを、まだ確かめられていません（VM の巡が遅れている・login の期限が切れた）。",

@@ -25,7 +25,9 @@
 （`workspace_keys`・`workspace_results`）。レーンの鍵は口座ごとの表に載せない（口座の数×レーンの数で 64 行を越えるため）。
 `thth login --lane` の頁で持ち主が secret を入れると、Worker が操作 `lane_key`（hash だけ）を置き、ここで対応表の
 `owner_of(括り) == 持ち主` を確かめてから括りの表（`thth/lane_keys.py`・資格のファイルの外）にレーンの鍵（actor＝持ち主・workspace・lane・365 日）を作る。
-同じ持ち主・括り・レーンの前の鍵は取り消す。版ずれ: 括りの形を断る Worker（3.14.0）には 3.14.0 の形、
+同じ持ち主・括り・レーンの前の鍵は取り消す。
+段 T2: `thth login --lane … --medium <媒体>` なら操作に `medium` が付く。対応表でその媒体がその括りの物かを確かめ、違えば鍵を
+作らない（`medium_not_in_workspace`）。媒体は鍵の行に欄を足さず、隣の `lane-media.json`（`thth/lane_media.py`）に控える。版ずれ: 括りの形を断る Worker（3.14.0）には 3.14.0 の形、
 それも断る Worker（3.13.0）には 3.13.0 の形で話す（どちらもしばらく覚える）。
 """
 from __future__ import annotations
@@ -64,6 +66,8 @@ ACTION_REASONS = frozenset((
     "workspaces_map_invalid",
     # レーンの鍵の取り消し（段 K・コネクタの取り消しと `thth logout --lane`）
     "lane_key_not_found",
+    # 鍵と媒体の結び付き（段 T2）
+    "medium_not_in_workspace",
 ))
 _next_sync = {}
 _legacy = {}   # 新しい sync の形を断った Worker と話している人 → (古い形で話す期限, 話す形)
@@ -374,12 +378,18 @@ def _valid_lane_action(action) -> bool:
 
     段 K（リモート MCP のコネクタ）: 「読むだけ」で許したときだけ `writes: false` が付く（書いてよい鍵は欄を
     付けない＝段 2 の形のまま。欄を知らない古い VM は形の違う頼みとして断り、書ける鍵を作らない）。
+    段 T2: login が媒体を添えたときだけ `medium` が付く（同じく、欄を知らない古い VM は断り、鍵を作らない）。
     """
+    from .workspaces_map import MEDIUM_RE
     keys = set(action)
     if "writes" in keys:
         if action["writes"] is not False:
             return False
         keys -= {"writes"}
+    if "medium" in keys:
+        if not isinstance(action["medium"], str) or not MEDIUM_RE.fullmatch(action["medium"]):
+            return False
+        keys -= {"medium"}
     return (keys == {"id", "kind", "workspace", "lane", "sha256"}
             and (action["workspace"] is None or isinstance(action["workspace"], str)
                  and accounts.WS_NAME.fullmatch(action["workspace"]) is not None)
@@ -478,7 +488,7 @@ def choose_workspace(person, workspace):
     return owned[0]
 
 
-def issue_lane_key(credentials_path, person, workspace, lane, sha256, writes=True) -> tuple:
+def issue_lane_key(credentials_path, person, workspace, lane, sha256, writes=True, medium=None) -> tuple:
     """レーンの鍵の行を作る。戻り値は (括り, 頼みの宛先の口座)。断りは ValueError(符丁)。
 
     置き場は括りの表（`thth/lane_keys.py`・`ws/<括り>/private/lane-keys.json`）で、**資格のファイルは触らない**
@@ -486,13 +496,19 @@ def issue_lane_key(credentials_path, person, workspace, lane, sha256, writes=Tru
     口座は行に持たず、照合のたびに括りの口座を引く（あとで足した口座も同じ鍵で動く）。同じ持ち主・括り・レーンの
     前の鍵は取り消す。同じ hash の行がもうあれば何もしない（sync が落ちて同じ操作が 2 度来ても 1 本）。
     `writes=False` は読むだけの鍵（段 K: コネクタを「読むだけ」で許したとき）。書く命令は `writes_not_allowed`。
+    `medium`（段 T2）があれば、対応表でその媒体がその括りの物かを確かめ（違えば `medium_not_in_workspace`・何も書かない）、
+    鍵の行を作る前に隣の控え（`lane_media`）に「hash → 媒体・レーン」を書く（鍵が生きた時には控えがある）。
     """
-    from . import lane_keys
+    from . import lane_keys, lane_media
     from .report_http import load_credentials
+    from .workspaces_map import MEDIUM_RE
     if not isinstance(sha256, str) or not HEX64.fullmatch(sha256) or not isinstance(lane, str) \
-            or not LANE.fullmatch(lane) or type(writes) is not bool:
+            or not LANE.fullmatch(lane) or type(writes) is not bool \
+            or not (medium is None or isinstance(medium, str) and MEDIUM_RE.fullmatch(medium)):
         raise ValueError("invalid_action")
     chosen = choose_workspace(person, workspace)
+    if medium is not None and _workspaces_map().workspace_of(medium) != chosen:
+        raise ValueError("medium_not_in_workspace")
     try:
         names = lane_keys.workspace_accounts(chosen)
     except lane_keys.LaneKeysError as exc:
@@ -522,7 +538,14 @@ def issue_lane_key(credentials_path, person, workspace, lane, sha256, writes=Tru
         return True
 
     try:
+        if medium is not None:
+            # 表に今ある hash（取り消した行も）だけ控えを残す。控えを先に書き、鍵の行はそのあと（逆だと、控えの無い
+            # 生きた鍵が一時できる）。行が作れなかったときの控えは、引くときに鍵の行が無いので使われない。
+            known = {row["sha256"] for row in lane_keys.read(chosen)}
+            lane_media.record(chosen, sha256, medium, lane, keep=known)
         changed = lane_keys.change(chosen, fn)
+    except lane_media.LaneMediaError as exc:
+        raise ValueError(str(exc) if str(exc) in ACTION_REASONS else "credentials_unavailable") from None
     except lane_keys.LaneKeysError as exc:
         raise ValueError(str(exc) if str(exc) in ACTION_REASONS else "credentials_unavailable") from None
     if changed:
@@ -544,7 +567,8 @@ def _apply_lane_key(person, action, credentials_path):
         return failed
     try:
         workspace, home = issue_lane_key(credentials_path, person, action["workspace"], action["lane"],
-                                         action["sha256"], writes=action.get("writes", True))
+                                         action["sha256"], writes=action.get("writes", True),
+                                         medium=action.get("medium"))
     except Exception as exc:
         reason = str(exc) if str(exc) in ACTION_REASONS else "action_failed"
         return {**failed, "reason": reason}

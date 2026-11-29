@@ -9,6 +9,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {HASH_PATTERN} from './relay.js';
 import {fail,equal,WORKSPACE,LANE} from './person.js';
+import {MEDIUM} from './login.js';
 
 export const LOGIN_TTL=600_000;     // 10 分
 export const LOGIN_CLAIM_MS=60_000; // 許可を押してから鍵を置くまでの最長（照合が落ちたら waiting に戻す）
@@ -22,15 +23,16 @@ export class Login extends DurableObject {
   live(now){const row=this.ctx.storage.kv.get('login');return row&&row.expires_at>now?row:null;}
   gone(now){return this.ctx.storage.kv.get('login')?fail(410,'expired'):fail(404,'not_found');}
 
-  async start(pollHash,lane=null,workspace=null){
+  async start(pollHash,lane=null,workspace=null,medium=null){
     if(typeof pollHash!=='string'||!HASH_PATTERN.test(pollHash))return fail();
     if(!(lane===null||typeof lane==='string'&&LANE.test(lane))||!(workspace===null||lane!==null&&typeof workspace==='string'&&WORKSPACE.test(workspace)))return fail();
+    if(!(medium===null||lane!==null&&typeof medium==='string'&&MEDIUM.test(medium)))return fail();
     const result=this.atomic(()=>{
       const now=this.now();
       if(this.live(now))return fail(409,'code_in_use');
       const expires_at=now+LOGIN_TTL;
       this.put('login',{poll_token_hash:pollHash,status:'waiting',claimed_until:null,key:null,account:null,expires_at,
-        ...(lane===null?{}:{lane,workspace})});
+        ...(lane===null?{}:{lane,workspace}),...(medium===null?{}:{medium})});
       return {status:200,body:{expires_at}};
     });
     if(result.status===200)await this.ctx.storage.setAlarm(result.body.expires_at);
@@ -41,7 +43,7 @@ export class Login extends DurableObject {
     const now=this.now(),row=this.live(now);
     if(!row)return this.gone(now);
     if(row.status==='waiting'||row.status==='issuing')return {status:200,body:{status:'waiting',pending:row.pending??null,
-      lane:row.lane??null,workspace:row.workspace??null}};
+      lane:row.lane??null,workspace:row.workspace??null,...(typeof row.medium==='string'?{medium:row.medium}:{})}};
     return fail(410,'used');
   }
   // 許可を押したが、VM がその人のアカウントの状態をまだ押し上げていなかった（3.14.3 穴 2）。アカウント名だけを覚え、
