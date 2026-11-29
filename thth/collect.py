@@ -80,6 +80,9 @@ _GONE_RETRY_HOURS = (24, 72, 168)
 # Instagram のストーリーは 24 時間で媒体から消える。sent に `story: true` の印がある投稿は、これを
 # 過ぎたら採取しない（11/29 kopicha-ig の 3 本。印の無い古い記録は「無い」の印で外れる）。
 STORY_LIFETIME_HOURS = 24
+# ストーリーは 24 時間の刻みに届く前に消えるので、数と返信の刻みを 1・6・22 時間にする（監査 6.0.2 の
+# 軽い 4。6 時間が最後の数にならないよう、消える前にもう 1 度読む）。22 時間の数は 24 時間の比べには入らない。
+STORY_MARKS_HOURS = [1, 6, 22]
 GONE_STATE_FILE = "collect_gone.json"
 # 確かめ直しの記録を残す長さ（日）。最後の確かめからこれより古い印は落とす（採取の窓より長く）。
 _GONE_KEEP_DAYS = 60
@@ -957,8 +960,10 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
         age_hours = (now - posted_at).total_seconds() / 3600.0
         if age_hours < 0 or age_hours > max(collect_days, metric_window_days()) * 24:
             continue
-        if str(post_id) in story_ids and age_hours > STORY_LIFETIME_HOURS:
+        is_story = str(post_id) in story_ids
+        if is_story and age_hours > STORY_LIFETIME_HOURS:
             continue
+        insight_marks = STORY_MARKS_HOURS if is_story else None
         posts_seen += 1
 
         section = queuefile.extract_section(qf.body, account_cfg["media"])
@@ -980,7 +985,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
             consider_follow(post_id=post_id, posted_at=posted_at, age_hours=age_hours,
                             reply_path=reply_path, source=source,
                             reply_to=fm.get("reply_to") or parents.get(str(post_id)))
-            marks = due_marks(age_hours, _read_ndjson(insight_path)) if age_hours <= metric_window_days() * 24 else []
+            marks = due_marks(age_hours, _read_ndjson(insight_path), marks=insight_marks) if age_hours <= metric_window_days() * 24 else []
             if marks:
                 owned_due.append(dict(qf=qf, fm=fm, source=source, post_id=str(post_id),
                                       posted_at_raw=posted_at_raw, age_hours=age_hours,
@@ -992,8 +997,9 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
         # 失敗すると、その刻みは「済んだ」ことになり、返信は二度と取りに行かなかった**。
         # 最後の刻み（168 時間）で失敗すると、その投稿の返信は永久に取れない。
         # 「部分的な成功は次の実行で埋まる」という約束に反していた。
-        marks = due_marks(age_hours, _read_ndjson(insight_path)) if age_hours <= metric_window_days() * 24 else []
-        reply_marks = due_marks(age_hours, _reply_fetches(reply_path), marks=reply_schedule) if age_hours <= collect_days * 24 else []
+        marks = due_marks(age_hours, _read_ndjson(insight_path), marks=insight_marks) if age_hours <= metric_window_days() * 24 else []
+        reply_marks = due_marks(age_hours, _reply_fetches(reply_path),
+                                marks=STORY_MARKS_HOURS if is_story else reply_schedule) if age_hours <= collect_days * 24 else []
         if not reply_marks:
             # 刻みで取る回は取り直さない（同じ回に 2 度読まない）。
             consider_follow(post_id=post_id, posted_at=posted_at, age_hours=age_hours,

@@ -247,6 +247,26 @@ def test_ストーリーは24時間を過ぎたら採取しない(tmp_path, isol
     assert "912" not in adapter.insight_calls + adapter.reply_calls
 
 
+def test_ストーリーは消える前の22時間の刻みでもう1度読む(tmp_path, isolated_account_factory):
+    """監査 6.0.2 の軽い 4: 24 時間の刻みに届く前に消えるので、6 時間が最後の数にならない。"""
+    account = _account(tmp_path, isolated_account_factory)
+    state = accounts_mod.state_dir_for(account["name"])
+    sent_at = "2026-11-29T05:00:00+09:00"                    # NOW の 7 時間前
+    sent_mod.write(state, post_id="921", text="", body_hash="h", sent_at=sent_at, story=True)
+    sent_mod.write(state, post_id="922", text="", body_hash="h", sent_at=sent_at)
+    first = Adapter()
+    assert _collect(account["name"], first)[0] == 0          # 1・6 時間の刻み
+    assert {"921", "922"} <= set(first.insight_calls)
+    later = Adapter()
+    assert _collect(account["name"], later, now=NOW + datetime.timedelta(hours=16))[0] == 0   # 23 時間
+    assert "921" in later.insight_calls                      # ストーリーは 22 時間でもう 1 度
+    assert "922" not in later.insight_calls                  # ふつうの投稿は 24 時間まで待つ
+    again = Adapter()
+    assert _collect(account["name"], again, now=NOW + datetime.timedelta(hours=16, minutes=30))[0] == 0
+    assert "921" not in again.insight_calls                  # 22 は済んだ
+    assert collect_mod.STORY_MARKS_HOURS[-1] < collect_mod.STORY_LIFETIME_HOURS
+
+
 # ---------------------------------------------------------------- 監査 6.0.2（11/29）
 
 @pytest.mark.parametrize("path_of", [lambda v: f"{v}/{IG_ID}", lambda v: f"{v}/{IG_ID}/insights"],
