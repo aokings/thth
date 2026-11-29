@@ -31,24 +31,44 @@ BUDGET = 30000
 STEPS = {
     "analytics-report": ((5, None), (5, 6), (2, 6), (2, 5), (0, 5), (0, 4)),
     "morning": ((5, None), (2, None), (0, None), (0, 9), (0, 7)),
+    "unanswered": ((20, None), (5, None), (0, None)),
 }
+STEPS["observe"] = STEPS["morning"]
+# 並びの上限を下げても残す並び（欄の名 → 最低の件数。None は全部）。毎朝の一枚の目的（口座の行・次の一手）を
+# 数だけにしない（受け入れ 6.0.2 の 2: list_max 0 で accounts・sections・next_steps が全部 [] になった）。
+KEEP_LIST = {
+    "morning": {"accounts": None, "sections": None, "steps": 10},
+    "unanswered": {"replies": 5},
+}
+KEEP_LIST["observe"] = KEEP_LIST["morning"]
+# 深さの上限で入れ物を落とすとき、中の数（数・真偽・短い文字）は残す命令（朝の一枚は数が深い所にある）。
+COLLAPSE = {"morning", "observe"}
 LIST_TOP = 5
 
 # 明細の欄（1 件ずつの投稿・返信・糸・刻み）。数と中央値は残る。
 DROP = {
     "analytics-report": ("by_post", "by_mark", "marks_by_post", "by_branch", "by_thread", "by_thread_strata", "evidence",
                          "measurement", "provenance"),
-    "morning": ("calls",),
+    # capabilities: 媒体×形式の静的な表（版が変わった日だけ出る）。リモートでは `thth capabilities` で読む。
+    "morning": ("calls", "capabilities"),
+    "unanswered": (),
 }
+DROP["observe"] = DROP["morning"]
 KEEP_TOP = {
     "analytics-report": ("schema_version", "report_type", "generated_at", "period", "periods", "filters", "min_n",
                          "cannot_say", "limitations"),
     "morning": ("schema", "schema_version", "report_type", "invoked_as", "generated_at", "target", "target_kind",
                 "accounts", "counts_only", "marked", "cannot_say", "limitations"),
+    "unanswered": ("account", "n_total", "n_marked", "window", "summary", "cannot_say", "last_fetch_at",
+                   "last_reply_collected_at", "collection_stale_hours"),
 }
+KEEP_TOP["observe"] = KEEP_TOP["morning"]
 FULL = {
     "analytics-report": "VM で thth analytics-report --json（全部の欄）",
     "morning": "VM で thth morning <名> --json（全部の欄）",
+    "observe": "VM で thth observe <名> --json（全部の欄）",
+    "unanswered": "VM で thth unanswered <口座> --json（全部の欄）",
+    "schedule": "VM で thth schedule --json（全部の欄）",
 }
 
 
@@ -56,7 +76,12 @@ def _size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def _prune(value, drop, list_max, dropped, depth=None, at=0):
+def _scalar(item):
+    return item is None or isinstance(item, (bool, int, float)) or (isinstance(item, str) and len(item) <= 80)
+
+
+def _prune(value, drop, list_max, dropped, depth=None, at=0, keep=None, collapse=False):
+    keep = keep or {}
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -64,15 +89,37 @@ def _prune(value, drop, list_max, dropped, depth=None, at=0):
                 dropped.add(key)
                 continue
             if depth is not None and at + 1 >= depth and isinstance(item, (dict, list)):
+                if collapse and isinstance(item, dict):
+                    # 入れ物は落とすが、中の数（n・denominator など）は残す。`{value: {n…}, cannot_say}` の包みが
+                    # 多いので、一段下の入れ物の数も残す。
+                    inner = {}
+                    for k, v in item.items():
+                        if k in drop:
+                            continue
+                        if _scalar(v):
+                            inner[k] = v
+                        elif isinstance(v, dict) and any(_scalar(x) for x in v.values()):
+                            sub = {kk: x for kk, x in v.items() if kk not in drop and _scalar(x)}
+                            if len(sub) < len(v):
+                                sub["_depth_cut"] = len(v) - len(sub)
+                            inner[k] = sub
+                    cut = sum(1 for k, v in item.items() if k not in inner and k not in drop)
+                    if cut:
+                        inner["_depth_cut"] = cut
+                    out[key] = inner
+                    continue
                 out["_depth_cut"] = out.get("_depth_cut", 0) + 1
                 continue
-            if isinstance(item, list) and len(item) > list_max:
-                out[key + "_more"] = len(item) - list_max
-                item = item[:list_max]
-            out[key] = _prune(item, drop, list_max, dropped, depth, at + 1)
+            if isinstance(item, list):
+                floor = keep.get(key, 0)
+                limit = len(item) if key in keep and floor is None else max(list_max, floor or 0)
+                if len(item) > limit:
+                    out[key + "_more"] = len(item) - limit
+                    item = item[:limit]
+            out[key] = _prune(item, drop, list_max, dropped, depth, at + 1, keep, collapse)
         return out
     if isinstance(value, list):
-        return [_prune(item, drop, list_max, dropped, depth, at + 1) for item in value
+        return [_prune(item, drop, list_max, dropped, depth, at + 1, keep, collapse) for item in value
                 if depth is None or at + 1 < depth or not isinstance(item, (dict, list))]
     return value
 
@@ -83,20 +130,25 @@ def _shape(payload, command):
         return False
     if command == "analytics-report":
         return isinstance(payload.get("by_account"), dict) or payload.get("report_type") == "period_comparison"
-    if command == "morning":
+    if command in ("morning", "observe"):
         return isinstance(payload.get("sections_by_name"), dict) or isinstance(payload.get("sections"), list)
+    if command == "unanswered":
+        return isinstance(payload.get("replies"), list) or "n_total" in payload
     return False
 
 
 def compact(payload, command: str, budget: int = BUDGET):
+    if command == "schedule":
+        return compact_schedule(payload, budget)
     if command not in DROP or not _shape(payload, command):
         return payload
     body = dict(payload)
-    if command == "morning" and isinstance(body.get("sections"), list) and isinstance(body.get("sections_by_name"), dict):
+    if command in ("morning", "observe") and isinstance(body.get("sections"), list) and isinstance(body.get("sections_by_name"), dict):
         body["sections"] = [s.get("section") for s in body["sections"] if isinstance(s, dict)]
     for list_max, depth in STEPS[command]:
         dropped = set()
-        out = _prune(body, set(DROP[command]), list_max, dropped, depth)
+        out = _prune(body, set(DROP[command]), list_max, dropped, depth, keep=KEEP_LIST.get(command),
+                     collapse=command in COLLAPSE)
         out["schema"] = SCHEMA
         out["source_schema"] = payload.get("schema", payload.get("schema_version"))
         out["compact"] = {"list_max": list_max, "dropped": sorted(dropped), "full": FULL[command]}
@@ -120,6 +172,50 @@ def compact(payload, command: str, budget: int = BUDGET):
     if _size(out) > budget:
         # 一番上の欄（marked・periods・filters など）そのものが大きいとき。名と逃げ道だけ（監査 6.0.2 の軽い 2）。
         return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL[command]}}
+    return out
+
+
+# 予約の一覧の行で残す欄（画面と AI が「いつ・どの口座・何が止まっているか」を読む欄）。
+SCHEDULE_KEYS = ("account", "file", "publish_at", "status", "topic", "head", "past", "expired", "urgent",
+                 "held_until", "held_reason", "waiting_for", "queued_for", "not_after", "reply_to_unresolved")
+HEAD_MAX = 60
+
+
+def compact_schedule(rows, budget: int = BUDGET):
+    """schedule --json（行の並び）。行を `SCHEDULE_KEYS` にし、収まらなければ口座×状態の数と、まだ来ていない行を
+    前から入るだけ残す（`items_more`）。並びでなければ（断りの `{"error": …}` など）触らない。"""
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return rows
+    slim = []
+    for row in rows:
+        item = {k: row[k] for k in SCHEDULE_KEYS if row.get(k) not in (None, False)}
+        if isinstance(item.get("head"), str) and len(item["head"]) > HEAD_MAX:
+            item["head"] = item["head"][:HEAD_MAX] + "…"
+        slim.append(item)
+    out = {"schema": SCHEMA, "report_type": "schedule", "n": len(rows), "items": slim,
+           "compact": {"dropped": ["path", "repo", "reply_to", "reply_to_file"], "full": FULL["schedule"]}}
+    if _size(out) <= budget:
+        return out
+    by_account = {}
+    for row in rows:
+        cell = by_account.setdefault(str(row.get("account")), {})
+        key = str(row.get("status")) + ("_past" if row.get("past") else "")
+        cell[key] = cell.get(key, 0) + 1
+    ahead = [i for i, row in enumerate(rows) if not row.get("past")]
+    order = ahead + [i for i in range(len(rows)) if rows[i].get("past")]
+    out.update(by_account=by_account, items=[])
+    out["compact"]["items_order"] = "まだ来ていない行を先に（元の順）"
+    for i in order:
+        out["items"].append(slim[i])
+        if _size(out) > budget - 40:
+            out["items"].pop()
+            break
+    out["items_more"] = len(rows) - len(out["items"])
+    while _size(out) > budget and out["by_account"]:
+        out["by_account"].popitem()
+        out["by_account_omitted"] = out.get("by_account_omitted", 0) + 1
+    if _size(out) > budget:
+        return {"schema": SCHEMA, "compact": {"overflow": True, "full": FULL["schedule"]}}
     return out
 
 

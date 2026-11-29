@@ -307,15 +307,21 @@ def execute(context, request) -> dict:
         # 切れて JSON でなくなるのを防ぐ（受け入れ 6.0.1 の気づき 1・`thth/remote_board.py`）。
         from . import remote_board
         stdout = remote_board.compact_text(stdout) or stdout
-    elif argv[0] in ("analytics-report", "morning") and "--json" in argv and (
+    elif argv[0] in remote_reads_commands() and "--json" in argv and (
             context.lane.startswith(CONNECTOR_LANE) or len(stdout) > OUT_MAX):
-        # 数字の報告と毎朝の一枚も同じ壊れ方（11/29 VM で 6 万〜600 万字）。明細を落とした小さな形に（`thth/remote_reads.py`）。
+        # 数字の報告・毎朝の一枚・観測・予約の一覧・未返信も同じ壊れ方（11/29 VM で 6 万〜600 万字・受け入れ 6.0.2 の 3）。
+        # 明細を落とした小さな形に（`thth/remote_reads.py`）。
         from . import remote_reads
         stdout = remote_reads.compact_text(stdout, argv[0]) or stdout
     # 答えに括りの名を付ける（括りの段 2）: CLI は鍵のファイルの控えと照らし、違えば `workspace_mismatch`。
     return {"command": argv[0], "rc": proc.returncode, "stdout": stdout[:OUT_MAX],
             "stderr": proc.stderr[:OUT_MAX // 6], "truncated": len(stdout) > OUT_MAX,
             "workspace": context.workspace}
+
+
+def remote_reads_commands():
+    """小さな形（`thth.read.remote/1`）を通す読む命令。"""
+    return ("analytics-report", "morning", "observe", "schedule", "unanswered")
 
 
 def lane_status(context, request) -> dict:

@@ -191,3 +191,114 @@ def test_一番上の欄そのものが大きくても上限に収まる(command
     assert len(text) <= remote_reads.BUDGET
     assert small == {"schema": "thth.read.remote/1",
                      "compact": {"overflow": True, "full": remote_reads.FULL[command]}}
+
+
+# ---- 受け入れ 6.0.2 の 2・3（THTH開発 第25 11/29）----
+
+def _morning_today(accounts=7, steps=52):
+    """本物の朝の一枚（11/29 kopicha）の形: 道具の節の静的な表・次の一手 52 件・口座ごとの今日の行。"""
+    body = _morning(accounts=accounts)
+    acct = body["accounts"]
+    today = {"section": "today", "title": "今日", "value": {"by_account": {a: {"value": {
+        "medium": "threads", "waiting_items": {"value": {"n": 82, "limit": 10, "basis": "b",
+                                                         "items": [{"file": "f" * 40, "text": "t" * 200}] * 10}}}}
+        for a in acct}}}
+    nxt = {"section": "next_steps", "title": "次の一手", "value": {"n": steps, "steps": [
+        {"kind": "reply", "account": acct[i % accounts], "post_id": f"p{i}", "age_hours": 1.5} for i in range(steps)]}}
+    tool = {"section": "tool", "title": "道具", "value": {"version": "6.0.2", "changed_since_last_read": True,
+                                                          "capabilities": {f"m{i}": "表" * 400 for i in range(100)}}}
+    for s in (tool, today, nxt):
+        body["sections"].append(s)
+        body["sections_by_name"][s["section"]] = s
+    return body
+
+
+@pytest.mark.parametrize("command", ["morning", "observe"])
+def test_毎朝の一枚は口座の行と次の一手を残す(command):
+    """受け入れ 6.0.2 の 2: list_max 0 で accounts・sections・next_steps が全部 [] になり、数しか読めなかった。"""
+    from thth import remote_reads
+    payload = _morning_today()
+    assert _size(payload) > 60000
+    small = remote_reads.compact(payload, command)
+    assert _size(small) <= remote_reads.BUDGET
+    assert "capabilities" in small["compact"]["dropped"]
+    assert len(small["accounts"]) == 7
+    assert small["sections"] == ["unanswered", "world", "tool", "today", "next_steps"]
+    steps = small["sections_by_name"]["next_steps"]["value"]
+    assert len(steps["steps"]) == 10 and steps["steps_more"] == 42 and steps["steps"][0]["kind"] == "reply"
+    waiting = small["sections_by_name"]["today"]["value"]["by_account"]["acct0-threads"]["value"]["waiting_items"]
+    assert waiting["value"]["n"] == 82
+
+
+def test_深さを削っても入れ物の中の数は残る(monkeypatch):
+    """朝の一枚は数が深い所（節→値→口座→値→返信→値→n）にある。深さ 7 で落としても n と分母は残す。"""
+    from thth import remote_reads
+    monkeypatch.setitem(remote_reads.STEPS, "morning", ((0, 7),))
+    small = remote_reads.compact(_morning(), "morning", budget=10 ** 7)
+    assert small["compact"]["depth"] == 7
+    replies = small["sections_by_name"]["unanswered"]["value"]["by_account"]["acct0-threads"]["value"]["replies"]
+    assert replies["value"]["n"] == 300 and replies["value"]["denominator"] == 303
+    assert replies["value"]["_depth_cut"] == 2  # window と items を落とした印
+
+
+def _schedule(n=1253):
+    return [{"account": f"acct{i % 9}-threads", "file": f"2026-12-{i % 28 + 1:02d}-post-{i}.md",
+             "publish_at": "2026-12-01T19:00:00+09:00", "status": "approved" if i % 6 else "draft",
+             "topic": "t", "reply_to": None, "reply_to_file": None, "reply_to_unresolved": None, "waiting_for": None,
+             "past": i < 400, "head": "見出し" * 30, "queued_for": None, "not_after": None, "expired": False,
+             "urgent": False, "path": "docs/sns/queue/" + "p" * 60, "held_until": None, "held_reason": None,
+             "repo": {"behind": 0, "ahead": 0, "head": "b397d4ad", "fetched_at": "2026-11-29T15:49:29+09:00",
+                      "reason": None}} for i in range(n)]
+
+
+def test_予約の一覧は口座ごとの数とこれからの行を返す():
+    """受け入れ 6.0.2 の 3: main の schedule --json は 1,253 行・107 万字で、切れた JSON が返った。"""
+    from thth import remote_reads
+    rows = _schedule()
+    assert _size(rows) > 60000
+    small = remote_reads.compact(rows, "schedule")
+    assert _size(small) <= remote_reads.BUDGET and small["schema"] == "thth.read.remote/1"
+    assert small["n"] == 1253 and small["items"] and small["items_more"] == 1253 - len(small["items"])
+    assert not any(item.get("past") for item in small["items"])  # これからの行を先に
+    assert sum(sum(c.values()) for c in small["by_account"].values()) == 1253
+    assert "repo" not in small["items"][0] and len(small["items"][0]["head"]) <= remote_reads.HEAD_MAX + 1
+
+
+def test_予約の一覧は収まれば全部の行():
+    from thth import remote_reads
+    small = remote_reads.compact(_schedule(20), "schedule")
+    assert small["n"] == 20 and len(small["items"]) == 20 and "items_more" not in small
+
+
+def test_未返信は返信を先頭から残す():
+    from thth import remote_reads
+    payload = {"account": "acct-threads", "n_total": 900, "replies": [{"id": str(i), "text": "返信" * 100}
+                                                                       for i in range(900)], "summary": "s"}
+    small = remote_reads.compact(payload, "unanswered")
+    assert _size(small) <= remote_reads.BUDGET
+    assert small["n_total"] == 900 and len(small["replies"]) >= 5 and small["replies"][0]["id"] == "0"
+    assert small["replies_more"] == 900 - len(small["replies"])
+
+
+@pytest.mark.parametrize("command", ["schedule", "observe", "unanswered"])
+@pytest.mark.parametrize("stdout", ['{"error": "accounts_dir_unreadable"}', "not json"])
+def test_増やした3本もほかの答えは触らない(command, stdout):
+    from thth import remote_reads
+    got = remote_reads.compact_text(stdout, command)
+    assert got is None or json.loads(got) == json.loads(stdout)
+
+
+@pytest.mark.parametrize("argv,payload", [
+    (["schedule", "--json"], _schedule()),
+    (["observe", "--json", "--", "alphaproj"], _morning_today()),
+    (["unanswered", "--json", "--", "alpha-main"],
+     {"account": "alpha-main", "n_total": 900, "replies": [{"id": str(i), "text": "返信" * 100} for i in range(900)]}),
+])
+def test_増やした3本もコネクタの通り道で切れない(main_world, monkeypatch, argv, payload):
+    from thth import server_passthrough
+    _root, path = main_world
+    _fake_run(monkeypatch, payload)
+    got = server_passthrough.execute(_lane_context(path), {"operation": "ws_command", "account": "alpha-main",
+                                                           "argv": argv})
+    assert got["truncated"] is False and got["rc"] == 0
+    assert json.loads(got["stdout"])["schema"] == "thth.read.remote/1"
