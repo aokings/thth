@@ -681,9 +681,29 @@ def cmd_admin_unhide(args) -> int:
     return _emit(args, result, lambda r: print(f"非表示を戻しました: {r['plaza_id']}"))
 
 
+def admin_list_all():
+    """広場の全件を全部の括りで（広場は括りの中だけ・R8。ここは管理者の一覧なので並べるだけ）。
+    ほかの括りの書き込みには `workspace` を付ける。括りが 1 つなら `plaza.admin_list` そのまま。"""
+    from . import admin_ws
+    payload = None
+    for ws in admin_ws.walk():
+        part = plaza.admin_list()
+        part["posts"] = [admin_ws.mark(row, ws) for row in part["posts"]]
+        if payload is None:
+            payload = part
+            continue
+        payload["posts"] += part["posts"]
+        payload["n"] += part["n"]
+        payload["unreadable"] = (payload["unreadable"] or 0) + (part["unreadable"] or 0)
+        payload["joined_projects"] = sorted(set(payload["joined_projects"]) | set(part["joined_projects"]))
+        payload["owners"] = {**part["owners"], **payload["owners"]}
+    payload["posts"].sort(key=lambda row: (row["at"], row["plaza_id"]), reverse=True)
+    return payload
+
+
 def cmd_admin_list(args) -> int:
     try:
-        payload = plaza.admin_list()
+        payload = admin_list_all()
     except plaza.PlazaError as error:
         return _print_refusal(args, error)
 
@@ -711,9 +731,13 @@ def cmd_admin_owner(args) -> int:
         elif args.owner_command == "unset":
             result = plaza.unset_owner(args.owner, by=args.by, via="cli")
         else:
-            groups = plaza.owner_groups()
+            from . import admin_ws
+            owners = {}
+            for _ws in admin_ws.walk():
+                for name, row in plaza.owner_groups().items():
+                    owners.setdefault(name, list(row["projects"]))
             result = {"schema_version": plaza.SCHEMA_VERSION, "report_type": "plaza_owner_list",
-                      "owners": {name: list(row["projects"]) for name, row in sorted(groups.items())}}
+                      "owners": dict(sorted(owners.items()))}
     except plaza.PlazaError as error:
         return _print_refusal(args, error)
 

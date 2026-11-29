@@ -874,9 +874,26 @@ def register(sub) -> None:
 
 # ------------------------------------------------------------ 管理者の CLI
 
+def admin_list_all(status="open"):
+    """管理者の一覧を全部の括りで（`admin_ws.walk`）。括りが 1 つなら `list_reports` そのまま。
+    ほかの括りの行には `workspace` を付ける（main の行の形は今のまま）。"""
+    from . import admin_ws
+    payload = None
+    for ws in admin_ws.walk():
+        part = list_reports(scope=None, status=status)
+        part["reports"] = [admin_ws.mark(row, ws) for row in part["reports"]]
+        if payload is None:
+            payload = part
+            continue
+        for key in ("n", "denominator", "open", "closed", "unreadable"):
+            payload[key] = (payload[key] or 0) + (part[key] or 0)
+        payload["reports"] += part["reports"]
+    return payload
+
+
 def cmd_admin_list(args) -> int:
     try:
-        payload = list_reports(scope=None, status=args.status)
+        payload = admin_list_all(status=args.status)
     except ReportError as error:
         return _print_refusal(args, error)
     if args.json:
@@ -914,8 +931,17 @@ def cmd_admin_close(args) -> int:
 
 
 def cmd_admin_export(args) -> int:
+    from . import admin_ws
     try:
-        result = export(args.to, by=args.by)
+        result = None
+        for _ws in admin_ws.walk():
+            part = export(args.to, by=args.by)
+            if result is None:
+                result = part
+                continue
+            for key in ("n_open", "n_closed_updated", "unreadable"):
+                result[key] = (result[key] or 0) + (part[key] or 0)
+            result["files"] = sorted(result["files"] + part["files"])
     except ReportError as error:
         return _print_refusal(args, error)
     if args.json:

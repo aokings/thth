@@ -273,12 +273,20 @@ def report(account=None, *, at=None):
     period = month(at or now())
     cap = monthly_cap()
     rows = {}
-    names = [account] if account else accounts.list_account_names()
-    for name in names:
+    # 上限は共通の 1 つなので、全部の括りの口座で数える（名指しがあればその括りだけ・`admin_ws`）。
+    from . import admin_ws
+    if account:
+        names = {account: admin_ws.of_account(account)}
+    else:
+        names = {}
+        for ws in admin_ws.walk():
+            for name in accounts.list_account_names():
+                names.setdefault(name, ws)
+    for name, ws in names.items():
         try:
-            with _counts_locked(name, period) as fd:
+            with accounts.use_workspace(ws), _counts_locked(name, period) as fd:
                 value = _read_counts(fd, name, period)
-        except (OSError, ValueError, PostBudgetError):
+        except (OSError, ValueError, PostBudgetError, accounts.WorkspaceError):
             continue
         counted = totals(value)
         rows[name] = dict(posted=counted['settled'], unknown=counted['unknown'],

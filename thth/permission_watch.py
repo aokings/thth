@@ -409,28 +409,43 @@ def _wa_row(name, now):
 
 
 def _rows(now) -> list:
-    """Meta の口座と広告の口座の行。止めた口座と読めない台帳は飛ばす。X はここに入らない。"""
-    rows = []
-    for name in accounts.list_account_names():
-        try:
-            cfg = accounts.load_account(name)
-        except (accounts.AccountError, ValueError, TypeError):
-            continue
-        if cfg.get("media") in META_MEDIA:
-            rows.append(_account_row(name, cfg, now))
+    """Meta の口座と広告の口座の行。止めた口座と読めない台帳は飛ばす。X はここに入らない。
+
+    app は 1 つなので、全部の括りの口座で見る（名指しがあればその括りだけ・`admin_ws`）。各行の `ws` は
+    その口座の括りで、行ごとの読み書き（`_in(row)`）はその括りの中で打つ。
+    """
+    from . import admin_ws
     from .ads import ledger
-    for name in ledger.list_names():
-        try:
-            rows.append(_ad_row(name, now))
-        except (accounts.AccountError, OSError, ValueError):
-            continue
     from .wa import ledger as wa_ledger
-    for name in wa_ledger.list_names():
-        try:
-            rows.append(_wa_row(name, now))
-        except (accounts.AccountError, OSError, ValueError):
-            continue
+    rows = []
+    for ws in admin_ws.walk():
+        found = []
+        for name in accounts.list_account_names():
+            try:
+                cfg = accounts.load_account(name)
+            except (accounts.AccountError, ValueError, TypeError):
+                continue
+            if cfg.get("media") in META_MEDIA:
+                found.append(_account_row(name, cfg, now))
+        for name in ledger.list_names():
+            try:
+                found.append(_ad_row(name, now))
+            except (accounts.AccountError, OSError, ValueError):
+                continue
+        for name in wa_ledger.list_names():
+            try:
+                found.append(_wa_row(name, now))
+            except (accounts.AccountError, OSError, ValueError):
+                continue
+        rows += [{**row, "ws": ws} for row in found]
     return rows
+
+
+def _in(row):
+    """その行の口座の括りに入る（行に `ws` が無ければ今の括りのまま）。"""
+    import contextlib
+    ws = row.get("ws")
+    return accounts.use_workspace(ws) if ws else contextlib.nullcontext()
 
 
 # ---------------------------------------------------------------- 見立て
@@ -511,7 +526,11 @@ def _ads_tier(rows, ledger, now) -> dict:
     from .ads import ledger as ads_ledger
     from .meta import calls
     names = [row["name"] for row in rows if row["media"] == ADS]
-    paths = [calls.path_beside(ads_ledger.usage_path_for(name)) for name in names]
+    paths = []
+    for row in rows:
+        if row["media"] == ADS:
+            with _in(row):
+                paths.append(calls.path_beside(ads_ledger.usage_path_for(row["name"])))
     return {"tier": ledger.get("ads_tier") or "limited", "adaccounts": len(names), **calls.summary(paths, now=now)}
 
 
@@ -764,7 +783,8 @@ def keepalive(*, now=None, dry_run=False) -> dict:
     results, called = [], 0
     for row, permission in _plan(rows, view):
         item = {"account": row["name"], "permission": permission}
-        skip = "keepalive_tried_today" if _tried_today(row, permission, now) else _quota_block(row, now)
+        with _in(row):
+            skip = "keepalive_tried_today" if _tried_today(row, permission, now) else _quota_block(row, now)
         if skip is None and called >= MAX_CALLS_PER_RUN:
             skip = "keepalive_next_run"
         if skip is not None:
@@ -776,13 +796,15 @@ def keepalive(*, now=None, dry_run=False) -> dict:
         called += 1
         error = None
         try:
-            _call(row, permission)
+            with _in(row):
+                _call(row, permission)
         except accounts.AccountStopped:
             results.append({**item, "result": "skipped", "reason": "account_stopped"})
             continue
         except Exception as exc:  # noqa: BLE001 — 1 つの読みで残りを止めない（文は残さず符丁だけ）
             error = WITHHELD if _withheld(row, permission, exc) else _error_code(exc)
-        _record(row, permission, error, now)
+        with _in(row):
+            _record(row, permission, error, now)
         result = "ok" if not error else "withheld" if error == WITHHELD else "error"
         results.append({**item, "result": result, **({"error": error} if error else {})})
     return {"generated_at": jst.iso(now), "dry_run": bool(dry_run), "called": called, "results": results}

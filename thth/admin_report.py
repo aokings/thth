@@ -9,7 +9,7 @@ import socket
 import stat
 import subprocess
 import sys
-from . import (accounts, account_report, admin_log, analytics_report, appenv, collection_status, doctor,
+from . import (accounts, account_report, admin_log, admin_ws, analytics_report, appenv, collection_status, doctor,
                incident, jst, oauth, operations_handoff, redact, report_details, runs, timer_cleanup)
 
 FIELDS = ('production', 'hashtags', 'max_hashtags', 'min_interval_hours', 'quiet_hours',
@@ -164,8 +164,21 @@ def _defaults(cfg):
 
 
 def _admin_names():
+    """口座の名 → 括り（全部の括りを回す・名指しがあればその括りだけ・`admin_ws`）。並びは名の順。"""
     from . import leave
-    return sorted(set(accounts.list_account_names())|set(leave.names()))
+    out = {}
+    for ws in admin_ws.walk():
+        for name in set(accounts.list_account_names())|set(leave.names()):
+            out.setdefault(name, ws)
+    return dict(sorted(out.items()))
+
+
+def _ledger_names():
+    """台帳のある口座の名（全部の括り）。"""
+    out = set()
+    for _ws in admin_ws.walk():
+        out |= set(accounts.list_account_names())
+    return out
 
 
 def _stopped_row(name):
@@ -302,10 +315,11 @@ def answer(operation='inventory', *, account=None, probe=False, via='cli', now=N
     if operation == 'account':
         if account is None:
             raise ValueError('account_required')
-        try:
-            (Path(accounts.accounts_dir()) / (account + '.json')).lstat()
-        except FileNotFoundError:
-            if _stopped_row(account) is None:raise ValueError('ledger_missing') from None
+        with admin_ws.enter_account(account):
+            try:
+                (Path(accounts.accounts_dir()) / (account + '.json')).lstat()
+            except FileNotFoundError:
+                if _stopped_row(account) is None:raise ValueError('ledger_missing') from None
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError('invalid_limit')
     if via == 'http' and (probe or mark_read):
@@ -315,14 +329,30 @@ def answer(operation='inventory', *, account=None, probe=False, via='cli', now=N
                   observed_from={'host': socket.gethostname(), 'via': via}, cannot_say=[])
     if operation == 'log':
         # Register secrets before reading arbitrary historical diff text.
-        for name in accounts.list_account_names():
-            try: _register(accounts.load_account(name), via=via)
-            except (accounts.AccountError, ValueError, TypeError): pass
-        result['events'], result['broken'] = admin_log.read(since=since, account=account, event=event)
+        for _ws in admin_ws.walk():
+            for name in accounts.list_account_names():
+                try: _register(accounts.load_account(name), via=via)
+                except (accounts.AccountError, ValueError, TypeError): pass
+        if account is not None:
+            with admin_ws.enter_account(account):
+                result['events'], result['broken'] = admin_log.read(since=since, account=account, event=event)
+        else:
+            # 変更の記録は口座の括りの `state/_admin` にある（置き場は確かめの 7・審査のあとに決める）。全部の括りを読む。
+            events, broken = [], False
+            for ws in admin_ws.walk():
+                rows, bad = admin_log.read(since=since, account=None, event=event)
+                events += [admin_ws.mark(row, ws) for row in rows]
+                broken = broken or bad
+            if len(admin_ws.workspaces()) > 1:
+                events.sort(key=lambda row: str(row.get('at') or '') if isinstance(row, dict) else '')
+            result['events'], result['broken'] = events, broken
     elif operation in ('inventory', 'account'):
-        names = [account] if account else _admin_names()
-        result['by_account'] = {name: _account(name, now, probe=probe, via=via,
-                                              detail=operation == 'account', limit=limit) for name in names}
+        names = {account: admin_ws.of_account(account)} if account else _admin_names()
+        result['by_account'] = {}
+        for name, ws in names.items():
+            with accounts.use_workspace(ws):
+                result['by_account'][name] = admin_ws.mark(_account(name, now, probe=probe, via=via,
+                                                                    detail=operation == 'account', limit=limit), ws)
         result['summary'] = _summary(result['by_account'])
     else:
         result.update(extra(operation, account=account, via=via, now=now,
@@ -400,6 +430,8 @@ def register(sub):
             p.add_argument('--mark-read', action='store_true')
             p.add_argument('--by')
         p.set_defaults(func=command)
+    # admin の下の命令は全部、括りをまたいで見る（`admin_ws.across`・監査 6.0.0 の 8）。
+    admin_ws.wrap_parser(parser)
 
 
 def timer(name, *, via='cli'):
@@ -539,19 +571,20 @@ def _diff(current, now, *, mark_read, by):
 def extra(operation, *, account, via, now, since_last_read=False, mark_read=False, by=None):
     if operation=='release':
         return {'release':_release(via)}
-    names = [account] if account else _admin_names()
+    names = {account: admin_ws.of_account(account)} if account else _admin_names()
     if operation=='timers':
         from . import leave
         # 台帳の無い account（退出を終えた等）の unit は `orphan_unit` として別に出す
         # （3.5.1 件 1）。by_account と timers.json には台帳のある account だけを置く
         # ——退出した account の記録は次の更新で消える。
-        ledger = set(accounts.list_account_names())
+        ledger = _ledger_names()
         rows = {name: timer(name, via=via) for name in names if name in ledger}
         leave_rows = {}
-        for name in leave.names():
-            try: row = leave.read(name)
-            except (OSError, ValueError, TypeError, KeyError): continue
-            if row and isinstance(row.get('timers'), dict): leave_rows[name] = row['timers']
+        for _ws in admin_ws.walk():
+            for name in leave.names():
+                try: row = leave.read(name)
+                except (OSError, ValueError, TypeError, KeyError): continue
+                if row and isinstance(row.get('timers'), dict): leave_rows.setdefault(name, row['timers'])
         # 生の systemctl は CLI だけ（HTTP・MCP は前回の記録だけを読む）。
         found = timer_cleanup.orphans(ledger, cached=_admin_json('timers.json'), leave_rows=leave_rows,
                                       live=via == 'cli', only=account)
@@ -568,7 +601,8 @@ def extra(operation, *, account, via, now, since_last_read=False, mark_read=Fals
     if operation=='tokens':
         from . import scopes
         rows=[]
-        for name in names:
+        for name, ws in names.items():
+          with accounts.use_workspace(ws):
             stopped=_stopped_row(name)
             if stopped is not None:
                 rows.append(dict(account=name,present=None,reason='account_stopped',leave=stopped['leave']));continue

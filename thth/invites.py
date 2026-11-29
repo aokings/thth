@@ -168,13 +168,25 @@ def check_project(project):
 
 
 def _account_free(name):
-    """口座名がまだどこにも無い（台帳も停止の記録も無い）か。"""
+    """口座名がまだどこにも無い（台帳も停止の記録も無い）か。
+
+    名前は全体で 1 つ（`accounts.workspace_of_account`・設計 §2.2）なので、全部の括りで見る。招待の記録と
+    作る口座の置き場は今のまま（`target_accounts_dir`・main）。括りが main だけなら今の答えと同じ。
+    """
     from . import account_cli, leave_gate
     from .ads import ledger as ads_ledger
-    if leave_gate.stopped(name):
+    if leave_gate.stopped(name) or os.path.lexists(os.path.join(account_cli.target_accounts_dir(), name + ".json")) \
+            or os.path.lexists(ads_ledger.path_for(name)):
         return False
-    return not (os.path.lexists(os.path.join(account_cli.target_accounts_dir(), name + ".json"))
-                or os.path.lexists(ads_ledger.path_for(name)))
+    here = accounts.current_workspace()
+    for ws in accounts.list_workspace_dirs():
+        if ws == here:
+            continue
+        with accounts.use_workspace(ws):
+            if (leave_gate.stopped(name) or os.path.lexists(os.path.join(accounts.accounts_dir(), name + ".json"))
+                    or os.path.lexists(ads_ledger.path_for(name))):
+                return False
+    return True
 
 
 def terminal():
