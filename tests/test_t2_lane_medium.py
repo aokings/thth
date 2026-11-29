@@ -222,13 +222,29 @@ def test_cli_sends_the_medium_and_keeps_it_in_the_key_file(home, monkeypatch, ca
     assert "媒体 gamma" in capsys.readouterr().out
 
 
-def test_cli_without_a_medium_and_without_a_terminal_refuses_before_start(home, monkeypatch, capsys, tmp_path):
+def test_cli_without_a_medium_and_without_a_terminal_gives_a_key_without_a_medium(home, monkeypatch, capsys, tmp_path):
+    """非対話で `--medium` を省いたら、今までどおり媒体の無い鍵（start に欄を載せない・手元の控えも無い）。
+    知らせを 1 行出す（第25 11/29: 各レーンの login し直しの段取りを壊さない）。"""
     monkeypatch.setenv("THTH_WS_MAP", str(tmp_path / "no-map.json"))
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO(""))
     rc, fake = _login(monkeypatch, ("login", "--lane", LANE, "--no-browser"))
-    err = capsys.readouterr().err
-    assert rc == 2 and fake.starts == []
-    assert err.startswith("medium_required") and "--medium" in err and "通すには:" in err
+    captured = capsys.readouterr()
+    assert rc == 0, captured
+    assert len(fake.starts) == 1 and "medium" not in fake.starts[0]
+    data = json.loads((home / ".config/thth/lanes" / (LANE + ".json")).read_text())
+    assert "medium" not in data
+    assert "媒体の無い鍵です" in captured.err and f"--lane {LANE} --medium" in captured.err
+
+
+def test_a_lane_action_without_a_medium_makes_the_old_seven_field_key_and_no_record(media):
+    """VM の側: 媒体の無い頼みは今と同じ 7 欄の鍵で、控え（lane-media.json）は作らない。"""
+    from thth import activity, lane_keys, lane_media
+    _root, path = media
+    assert activity.issue_lane_key(path, OWNER, None, LANE, _key(4)) == ("garden", "gamma-garden")
+    (row,) = _lane_rows()
+    assert set(row) == lane_keys.FIELDS and len(row) == 7
+    assert not lane_media.path_for("garden").exists()
+    assert lane_media.medium_of(_key(4)) is None
 
 
 def test_cli_guesses_the_medium_from_the_lane_head_when_the_map_is_at_hand(home, monkeypatch, capsys, tmp_path):

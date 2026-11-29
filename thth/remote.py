@@ -232,10 +232,16 @@ def _guess_medium(lane, workspace):
     return hits[0] if len(hits) == 1 else None
 
 
-def _choose_medium(lane, workspace):
-    """`--medium` が無いとき: レーンの名の頭から当てる → 当たらなければ端末で聞く → 端末でなければ断る。
+NO_MEDIUM_NOTE = ("媒体の無い鍵です。THTH の命令はこのまま使えます。部品の通り道（hub・h2d）を使うなら "
+                  "`thth login --lane {lane} --medium <媒体>` で出し直してください")
 
-    戻り値は (媒体, None) か (None, 断りの rc)。
+
+def _choose_medium(lane, workspace):
+    """`--medium` が無いとき: レーンの名の頭から当てる → 当たらなければ端末で聞く（空で返せば媒体なし）
+    → 端末でなければ媒体の無い鍵（今までどおり・7 欄の鍵だけで控えは作らない・第25 11/29）。
+
+    媒体の無い鍵は THTH の命令は通り、部品の通り道（T1）には入れない（設計 §2.2「控えの無い鍵」と同じ扱い）。
+    戻り値は (媒体か None, None) か (None, 断りの rc)。
     """
     guessed = _guess_medium(lane, workspace)
     if guessed is not None:
@@ -243,13 +249,16 @@ def _choose_medium(lane, workspace):
               flush=True)
         return guessed, None
     if not sys.stdin.isatty():
-        return None, _fail("medium_required", f"レーン {lane} の媒体が決まりません。"
-                           f"`thth login --lane {lane} --medium <媒体>` を付けて打ち直してください")
+        print(NO_MEDIUM_NOTE.format(lane=lane), file=sys.stderr, flush=True)
+        return None, None
     try:
-        answer = input("このレーンの媒体の名前（hub の project・h2d の owner と同じ綴り）: ").strip()
+        answer = input("このレーンの媒体の名前（hub の project・h2d の owner と同じ綴り。空なら媒体の無い鍵）: ").strip()
     except (EOFError, KeyboardInterrupt):
         print("", file=sys.stderr)
         return None, _fail("login_cancelled")
+    if not answer:
+        print(NO_MEDIUM_NOTE.format(lane=lane), file=sys.stderr, flush=True)
+        return None, None
     if not MEDIUM_NAME.fullmatch(answer):
         return None, _fail("medium_required", f"媒体の名の形ではありません。"
                            f"`thth login --lane {lane} --medium <媒体>` を付けて打ち直してください")
