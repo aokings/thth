@@ -12,6 +12,30 @@ def _id(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
+# 予定の書の読みの控え（6.0.3・受入 6.0.2）。同じ repo の予定の置き場を口座の数だけ読み直していたので、
+# kopicha の morning で `_relations` が 98 回・書の読みが 13 万回・43 秒かかっていた。書の中身は
+# (場所・inode・大きさ・更新の ns) が同じ間は同じなので、その間だけ読んだ形を使い回す（呼び手は形を書き換えない）。
+_PARSED: dict = {}
+_PARSED_MAX = 20000
+
+
+def _parsed(path):
+    st = path.stat()
+    key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _PARSED.get(key)
+    if hit is not None:
+        return hit
+    text = path.read_text(encoding='utf-8')
+    if bundle.is_bundle_text(text):
+        hit = ('bundle', bundle.parse_text(text, str(path)))
+    else:
+        hit = ('queue', queuefile.parse_text(text, str(path)))
+    if len(_PARSED) >= _PARSED_MAX:
+        _PARSED.clear()
+    _PARSED[key] = hit
+    return hit
+
+
 def _relations(name, cfg, now, posted=None):
     """`posted` を渡すと post_id → 出した時刻（いちばん早い記録）を書き込む（observe の
     `live_posts`・11/06）。"""
@@ -50,9 +74,8 @@ def _relations(name, cfg, now, posted=None):
             if not directory.is_dir():reasons.add('queue_unavailable')
             for path in entries:
                 try:
-                    text = path.read_text(encoding='utf-8')
-                    if bundle.is_bundle_text(text):
-                        value = bundle.parse_text(text, str(path))
+                    kind, value = _parsed(path)
+                    if kind == 'bundle':
                         if value.malformed:
                             reasons.add('queue_unreadable');continue
                         if value.front_matter.get('account') != name:continue
@@ -65,7 +88,6 @@ def _relations(name, cfg, now, posted=None):
                         if not any(_id(p.get('post_id')) for p in value.posts):
                             reasons.add('bundle_publication_not_recorded')
                     else:
-                        value = queuefile.parse_text(text, str(path))
                         if value.malformed:
                             reasons.add('queue_unreadable');continue
                         if value.front_matter.get('account') == name:
