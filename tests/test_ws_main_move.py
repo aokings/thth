@@ -163,14 +163,12 @@ def test_marks_match_the_code():
     assert (mv.MOVE_DIR, mv.MOVING, mv.MAIN) == (accounts.MAIN_MOVE_DIR, accounts.MAIN_MOVING_MARK, accounts.MAIN_WS)
 
 
-def test_r11_default_main_has_a_version_deadline():
-    """R11: 名指しの無い打ち方を main と読むのは MAIN_DEFAULT_UNTIL の版まで。届いたら段 6 の替えを入れる。"""
+def test_r11_default_main_is_gone_on_the_server():
+    """R11: 名指しの無い打ち方を main と読む期限（6.1.0）は、段 6 の替えで済んだ。VM では印が無くても名指しが要る
+    （柵の本体は tests/test_ws_name_required.py。逃がしの印の期限 NAME_OPTIONAL_UNTIL もそこで止める）。"""
     from thth import accounts
-    version = tuple(int(x) for x in (REPO / "thth" / "VERSION").read_text().split()[0].split("."))
-    until = tuple(int(x) for x in accounts.MAIN_DEFAULT_UNTIL.split("."))
-    assert version < until, (
-        f"版 {version} が R11 の期限 {accounts.MAIN_DEFAULT_UNTIL} に届いた。段 6（VM の上では括りの名指しが要る）を入れて、"
-        "current_workspace() の既定 main を外す")
+    assert not hasattr(accounts, "MAIN_DEFAULT_UNTIL")
+    assert callable(accounts.server_install)
 
 
 def test_check_lists_the_plan_and_writes_nothing(place, capsys):

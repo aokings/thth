@@ -393,12 +393,16 @@ MAIN_WS = "main"
 # 段 5（main を `ws/main/` へ移す夜）の印。`tools/ws_move_main.py` と同じ綴り（tests/test_ws_main_move.py が照らす）。
 MAIN_MOVE_DIR = ".main-move"
 MAIN_MOVING_MARK = "MOVING"
-# R11: 名指しの無い打ち方（`THTH_WS` も鍵も無い）を main と読むのは、この版まで（段 6 で「VM の上では名指しが要る」に替える）。
-# 版を上げてこの値に届くと tests/test_ws_main_move.py が赤になり、替え忘れを止める。
-MAIN_DEFAULT_UNTIL = "6.1.0"
 # 段 6（VM の上では括りの名指しが要る）の印。`<共通の根>/ws/.name-required` があれば、`cli._require_workspace_name`
-# が括りの中の命令を名指し（`THTH_WS`・鍵）無しでは断る。置くのは段 6 の作業（版でなく・masaru の「やって」）。
+# が括りの中の命令を名指し（`THTH_WS`・鍵）無しでは断る。6.1.0 からは VM（`server_install()`）なら印が無くても断る。
+# 印は、VM の外（手元の試しの置き場など）で同じ断りを立てたいときに使う。
 NAME_REQUIRED_MARK = ".name-required"
+# 段 6 の逃がしの印（6.1.0・masaru 11/30「入れる・1 週間は待たない」）。`<共通の根>/ws/.name-optional` があれば、
+# VM でも印 `.name-required` があっても、名指しの無い打ち方を今までどおり main と読む。版のあとに見落とした呼び手が
+# 出ても、版を戻さずに `touch` 1 つで逃がすための物。期限は NAME_OPTIONAL_UNTIL の版まで（版がそこに届くと
+# tests/test_ws_name_required.py が赤になり、逃がしの道ごと外すのを止めない）。2 つ目の括りを開く前に外す。
+NAME_OPTIONAL_MARK = ".name-optional"
+NAME_OPTIONAL_UNTIL = "6.2.0"
 WS_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _WS_CTX: contextvars.ContextVar = contextvars.ContextVar("thth_workspace", default=None)
 
@@ -419,9 +423,34 @@ def workspaces_base() -> str:
     return os.path.join(common_root(), "ws")
 
 
+def server_install() -> bool:
+    """VM の据え付けの形か: 道具が置き場の中の `app/` にあり（`<根>/app`）、その根を置き場として使っている。
+
+    VM の `/srv/thth/app/bin/thth` は、`THTH_ROOT=/srv/thth` を付けても付けなくてもこの形。手元の repo・worktree・
+    pip で入れた物（`app/` の外）と、写しのコードを別の根で動かす物（monban の thth-trial）はこの形でない。
+    """
+    if os.path.basename(APP_DIR) != "app":
+        return False
+    try:
+        return os.path.realpath(os.path.dirname(APP_DIR)) == os.path.realpath(common_root())
+    except OSError:
+        return False
+
+
+def workspace_name_optional() -> bool:
+    """段 6 の逃がしの印があるか（あれば名指しの無い打ち方を main と読む・NAME_OPTIONAL_UNTIL の版まで）。"""
+    return os.path.lexists(os.path.join(workspaces_base(), NAME_OPTIONAL_MARK))
+
+
 def workspace_name_required() -> bool:
-    """段 6 の印があるか（VM の上で、括りを名指ししない打ち方を断るか）。"""
-    return os.path.lexists(os.path.join(workspaces_base(), NAME_REQUIRED_MARK))
+    """括りを名指ししない打ち方を断るか（段 6）。
+
+    6.1.0 から: VM の据え付け（`server_install()`）なら印が無くても断る。VM の外は印 `.name-required` があれば断る。
+    逃がしの印 `.name-optional` があれば、どちらでも断らない（今までどおり main と読む）。
+    """
+    if workspace_name_optional():
+        return False
+    return os.path.lexists(os.path.join(workspaces_base(), NAME_REQUIRED_MARK)) or server_install()
 
 
 def workspace_dir(name: str) -> str:

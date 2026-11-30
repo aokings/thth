@@ -128,3 +128,87 @@ def test_入口の命令から断る(root, capsys):
     _mark(root)
     assert cli._entry(["board"]) == 2
     assert "workspace_name_required" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ 6.1.0: VM では印が無くても名指しが要る
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """VM の据え付けの形: 道具が `<根>/app` にあり、その根を置き場として使う（印は置かない）。"""
+    monkeypatch.setattr(accounts, "APP_DIR", str(tmp_path / "app"))
+    (tmp_path / "app").mkdir()
+    monkeypatch.setenv("THTH_ROOT", str(tmp_path))
+    monkeypatch.delenv(accounts.WS_ENV, raising=False)
+    monkeypatch.delenv(cli.FROM_ACCOUNT_ENV, raising=False)
+    (tmp_path / "accounts").mkdir()
+    return tmp_path
+
+
+def test_VM_では印が無くても名指し無しを断る(server, capsys):
+    assert not (server / "ws" / accounts.NAME_REQUIRED_MARK).exists()
+    assert accounts.server_install() is True
+    assert accounts.workspace_name_required() is True
+    assert cli._entry(["board"]) == 2
+    assert "workspace_name_required" in capsys.readouterr().err
+
+
+def test_VM_で_THTH_ROOT_を付けずに打っても断る(server, monkeypatch):
+    monkeypatch.delenv("THTH_ROOT")
+    assert accounts.thth_root() == str(server)
+    assert accounts.workspace_name_required() is True
+
+
+def test_VM_でも名指しと常駐と管理者は通る(server, monkeypatch):
+    assert cli._require_workspace_name(["maintain"]) is None
+    assert cli._require_workspace_name(["admin", "ws", "list"]) is None
+    monkeypatch.setenv(accounts.WS_ENV, "main")
+    assert cli._require_workspace_name(["board"]) is None
+
+
+@pytest.mark.parametrize("app", ["app-copy/app", "thth-trial-src", "site-packages"])
+def test_VM_の外の置き方は印が無ければ今までどおり(root, monkeypatch, app):
+    """手元の repo・pip で入れた物・写しのコードを別の根で動かす物（monban の thth-trial）は VM とみなさない。"""
+    monkeypatch.setattr(accounts, "APP_DIR", str(root / "elsewhere" / app))
+    assert accounts.server_install() is False
+    assert accounts.workspace_name_required() is False
+    assert cli._require_workspace_name(["board"]) is None
+
+
+def test_逃がしの印で_VM_でも名指し無しを_main_と読む(server):
+    (server / "ws").mkdir()
+    (server / "ws" / accounts.NAME_OPTIONAL_MARK).write_text("")
+    assert accounts.workspace_name_required() is False
+    assert cli._require_workspace_name(["board"]) is None
+    assert accounts.current_workspace() == accounts.MAIN_WS
+    # 印 .name-required があっても逃がしが勝つ（版を戻さずに touch 1 つで逃がす）。
+    (server / "ws" / accounts.NAME_REQUIRED_MARK).write_text("")
+    assert accounts.workspace_name_required() is False
+
+
+def test_逃がしの印は版の期限まで():
+    """逃がしの印 `ws/.name-optional` は NAME_OPTIONAL_UNTIL の版まで。届いたら逃がしの道ごと外す（2 つ目の括りの前）。"""
+    from pathlib import Path
+    version = tuple(int(x) for x in Path(__file__).resolve().parents[1].joinpath("thth", "VERSION").read_text().split()[0].split("."))
+    until = tuple(int(x) for x in accounts.NAME_OPTIONAL_UNTIL.split("."))
+    assert version < until, (
+        f"版 {version} が逃がしの印の期限 {accounts.NAME_OPTIONAL_UNTIL} に届いた。"
+        "accounts.NAME_OPTIONAL_MARK と workspace_name_optional() を外して、VM では必ず名指しが要る形にする")
+
+
+def test_柵_VM_でも単位の命令は断られない(server, monkeypatch):
+    """印が無くても名指しが要る VM で、systemd の単位が打つ命令が 1 つも断られない（6.0.0 で 12 分止まった型を防ぐ）。"""
+    seen = 0
+    for text, exe, args in _units():
+        monkeypatch.delenv(accounts.WS_ENV, raising=False)
+        argv = [a.replace("%i", "some-account") for a in args]
+        if exe.endswith("/thth-run"):
+            argv = ["run", *argv]
+            monkeypatch.setenv(cli.FROM_ACCOUNT_ENV, "1")
+        elif "Environment=THTH_WS_FROM_ACCOUNT=1" in text:
+            monkeypatch.setenv(cli.FROM_ACCOUNT_ENV, "1")
+        else:
+            monkeypatch.delenv(cli.FROM_ACCOUNT_ENV, raising=False)
+        assert cli._enter_account_workspace(argv) is None, text
+        assert cli._require_workspace_name(argv) is None, text
+        seen += 1
+    assert seen == 6

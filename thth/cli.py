@@ -6076,7 +6076,7 @@ def _enter_account_workspace(argv) -> int | None:
     except accounts_mod.WorkspaceError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    # 段 6: main の口座でも名指しを付ける（名指しの印 `ws/.name-required` があっても timer が止まらないように）。
+    # 段 6: main の口座でも名指しを付ける（VM で名指しが要っても timer が止まらないように）。
     os.environ[accounts_mod.WS_ENV] = ws or accounts_mod.MAIN_WS
     return None
 
@@ -6090,7 +6090,8 @@ def _require_workspace_name(argv) -> int | None:
     """段 6（設計 §8 R11）: 印のある置き場（VM）で、括りを名指ししない打ち方を断る。
 
     名指しは `THTH_WS`（鍵の道は VM が付ける・timer は `_enter_account_workspace` が付ける）。
-    印が無ければ今までどおり main と読む（6.1.0 で印が無くても断る形に替える・`accounts.MAIN_DEFAULT_UNTIL`）。
+    6.1.0 から VM（`accounts.server_install()`）では印が無くても断る。逃がしの印 `ws/.name-optional` があれば
+    断らない（`accounts.NAME_OPTIONAL_UNTIL` の版まで）。VM の外では印 `ws/.name-required` があるときだけ断る。
     """
     if os.environ.get(accounts_mod.WS_ENV):
         return None
