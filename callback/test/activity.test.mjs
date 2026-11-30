@@ -67,6 +67,31 @@ test('sync is signed, closed-form and only for an existing approver',async()=>{
   const ok=await sync(p,[summary(name)]);assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{status:'synced',actions:[]});
 });
 
+// 12/1 第25: VM は 10 秒ごとに同じ要約と表を送る。前は毎回全部を消して書き直し、Person の行が 1 日 6 万行に届いた。
+// 変わらない sync で書くのは、繰り返しを防ぐ印（nonces）の 1 行だけ。中身が変われば書き、見せる「最終更新」は毎回新しい。
+test('an unchanged sync writes only the replay mark; a changed summary is written; the page time stays fresh',async()=>{
+  const p=await person(),name=account();
+  const writes=async()=>(await mf.dispatchFetch(`${ORIGIN}/__person/writes/${p.id}`)).json();
+  const base=summary(name);
+  assert.equal((await sync(p,[base])).status,200);
+  const before=await writes();
+  assert.equal((await sync(p,[{...base,generated_at:'2026-12-01T09:00:00+00:00'}])).status,200);
+  assert.equal(await writes()-before,1,'unchanged sync rewrote rows');
+  const cookie=await cookieOf(p);
+  assert.match(await (await get('/activity',cookie)).text(),/2026-12-01T09:00:00\+00:00/);
+  const mid=await writes();
+  assert.equal((await sync(p,[{...base,today:{posts:2,retracts:0}}])).status,200);
+  assert.equal(await writes()-mid,2,'changed summary was not written');
+  // 鍵の表（口座・括り）も、変わらなければ書き直さない。
+  const later=new Date(Date.now()+86_400_000).toISOString().replace(/\.\d+Z$/,'+00:00');
+  const tables={keys:[{sha256:hash('k'),account:name,expires_at:later}],workspace_keys:[{sha256:hash('w'),workspace:'main',expires_at:later}]};
+  const full=()=>signed('activity',p.id,'sync',{accounts:[{...base,today:{posts:2,retracts:0}}],completed:[],results:[],workspace_results:[],...tables});
+  assert.equal((await full()).status,200);
+  const steady=await writes();
+  assert.equal((await full()).status,200);
+  assert.equal(await writes()-steady,1,'unchanged key tables were rewritten');
+});
+
 // 3.13.0: deploy は Worker が先・VM があと。その間 3.12.0 の VM が要約に付けてくる approval は受けるが、置かない・見せない。
 test('a 3.12.0 VM summary with approval is still accepted, but approval is neither kept nor shown',async()=>{
   const p=await person(),name=account();

@@ -11,6 +11,10 @@ export class TestMedia extends MediaObject {
   inspect(){return [...this.ctx.storage.kv.list()];}
 }
 export class TestPerson extends Person {
+  // 書いた行を数える（12/1 第25: 変わらない sync で書き直さないことの柵）。kv の put と delete を包む。
+  constructor(ctx,env){super(ctx,env);const kv=ctx.storage.kv,put=kv.put.bind(kv),del=kv.delete.bind(kv);this.writes=0;
+    kv.put=(k,v)=>{this.writes++;return put(k,v);};kv.delete=k=>{this.writes++;return del(k);};}
+  writeCount(){return this.writes;}
   now(){return this.clock??Date.now();}
   async configure(body){this.clock=body.clock;this.fault=body.fault;}
   put(key,value){super.put(key,value);if(this.fault)throw new Error('synthetic_storage_failure');}
@@ -24,6 +28,8 @@ export class TestLogin extends Login {
   inspect(){return [...this.ctx.storage.kv.list()];}
 }
 export default {async fetch(request,env){
+  const writes=/^\/__person\/writes\/(.+)$/.exec(new URL(request.url).pathname);
+  if(writes)return Response.json(await (await personStub(env,writes[1])).writeCount());
   const match=/^\/__person\/(person|account|deletion|media|login)\/(.+)$/.exec(new URL(request.url).pathname);
   if(match){const stub=await(match[1]==='login'?env.LOGIN.getByName(match[2]):match[1]==='deletion'?env.DELETION_INBOX.getByName('pending-receipts-v1'):match[1]==='account'?accountStub(env,match[2]):match[1]==='media'?mediaStub(env,match[2]):personStub(env,match[2]));
     if(request.method==='POST')await stub.configure(await request.json());return Response.json(await stub.inspect());}

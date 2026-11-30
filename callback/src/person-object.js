@@ -113,7 +113,8 @@ function replaceTable(storage,name,table,now){
   const stored=storage.kv.get(name),old=stored?.table??{};
   const gone=Object.fromEntries(Object.entries(stored?.gone??{}).filter(([a,until])=>until>now&&!table[a]));
   for(const bundle of Object.keys(old))if(!table[bundle])gone[bundle]=now+ACTIVITY_TTL;
-  storage.kv.put(name,{table,gone});
+  // 変わらない表は書き直さない（VM は 10 秒ごとに同じ表を送る。毎回書くと 1 日 8,640 行になった・12/1 第25）。
+  if(JSON.stringify(stored)!==JSON.stringify({table,gone}))storage.kv.put(name,{table,gone});
   return {...Object.fromEntries(Object.keys(gone).map(a=>[a,{}])),...table};
 }
 export function validRequest(a){
@@ -185,8 +186,17 @@ export class Person extends AtomicObject {
       const row=this.ctx.storage.kv.get('person');
       if(!row||!this.current(row.generation))return fail(409,'person_unavailable');
       const now=this.now();this.prune(now);
-      for(const [key] of this.ctx.storage.kv.list({prefix:'activity:'}))this.ctx.storage.kv.delete(key);
-      for(const {approval,...summary} of body.accounts)this.put('activity:'+summary.account,{...summary,expires_at:now+ACTIVITY_TTL});
+      // 要約は変わったときと、残りが期限の半分を切ったときだけ書く。外れた口座の行は消す（前は 10 秒ごとに全部を消して書き直し、
+      // 持ち主 1 人で 1 日 3 万行を超えた・12/1 第25 が Cloudflare の行数で確かめた）。
+      const fresh=new Set(body.accounts.map(s=>'activity:'+s.account));
+      for(const [key] of this.ctx.storage.kv.list({prefix:'activity:'}))if(!fresh.has(key))this.ctx.storage.kv.delete(key);
+      for(const {approval,...summary} of body.accounts){
+        const key='activity:'+summary.account,old=this.ctx.storage.kv.get(key);
+        // 作った時刻（generated_at）は毎回変わるので比べない。見せる「最終更新」は object の記憶から出す（下の activityView）。
+        (this.latest??=new Map()).set(summary.account,summary.generated_at);
+        if(old&&old.expires_at-now>ACTIVITY_TTL/2){const {expires_at,generated_at,...kept}=old,{generated_at:_,...next}=summary;if(JSON.stringify(kept)===JSON.stringify(next))continue;}
+        this.put(key,{...summary,expires_at:now+ACTIVITY_TTL});
+      }
       for(const done of body.completed){
         const key='action:'+done.id,old=this.ctx.storage.kv.get(key);
         if(!old||old.status!=='pending')continue;
@@ -220,7 +230,7 @@ export class Person extends AtomicObject {
     const view=this.opened(tokenHash);if(!view)return fail(401,'unauthorized');
     const now=this.now();
     const accounts=[...this.ctx.storage.kv.list({prefix:'activity:'})].map(([,s])=>s).filter(s=>s.expires_at>now)
-      .sort((a,b)=>a.account<b.account?-1:1).map(({expires_at,...s})=>s);
+      .sort((a,b)=>a.account<b.account?-1:1).map(({expires_at,...s})=>({...s,generated_at:this.latest?.get(s.account)??s.generated_at}));
     // 済んだレーンの鍵の発行は、行を 30 日残す（Connector が結ぶための結果・LANE_OUTCOME_TTL）が、一覧にはほかの操作と同じ
     // 長さ（済んでから ACTION_TTL）だけ出す（監査 (12)）。
     const shown=a=>a.expires_at>now&&(a.kind!=='lane_key'||a.status==='pending'||(a.finished_at??a.created_at)+ACTION_TTL>now);
