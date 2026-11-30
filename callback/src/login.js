@@ -106,16 +106,18 @@ function allowForm(code,status=200,note='',head=''){
 <p class="note">${t('自分で打っていないなら、このページを閉じてください。10 分で使えなくなります。API キーはこの画面には出ません。','If you did not run it yourself, close this page. It stops working after 10 minutes. The API key is never shown on this screen.')}</p>`,TITLE,head);
 }
 // レーンの鍵の form（括りの段 2）: 括りとレーンを見せ、持ち主の名前と持ち主の secret で許す。
-function laneForm(code,lane,workspace,status=200,note=''){
+// 6.1.0（監査 6.1.0 の軽い 1）: 媒体を付けた鍵なら媒体も見せる（持ち主がどの媒体に結び付く鍵かを見てから許す）。
+function laneForm(code,lane,workspace,status=200,note='',medium=null){
+  const kind=typeof medium==='string'&&medium?escape(medium):t('なし（hub と h2d へは通れない鍵）','none (a key that cannot reach hub or h2d)');
   const where=workspace?escape(workspace):t('あなたの括り（1 つだけのとき）','your workspace (when you have only one)');
   return page(status,`<h1>${t('このデバイスにレーンの鍵を渡す','Allow this device for a lane')}</h1>${note}
 <p>${t('ターミナルで <code>thth login --lane</code> を打ったのがあなた自身なら、括りの持ち主の名前と持ち主のシークレットを入れて許可してください。そのレーンの機械に鍵が渡り、同じレーンの前の鍵は使えなくなります。','If you ran <code>thth login --lane</code> in your own terminal, enter the workspace owner name and the owner secret to allow it. The lane receives a key, and the previous key of the same lane stops working.')}</p>
-<dl class="facts"><dt>${t('括り','Workspace')}</dt><dd>${where}</dd><dt>${t('レーン','Lane')}</dt><dd>${escape(lane)}</dd><dt>${t('コード','Code')}</dt><dd><strong>${escape(code)}</strong></dd></dl>
+<dl class="facts"><dt>${t('括り','Workspace')}</dt><dd>${where}</dd><dt>${t('レーン','Lane')}</dt><dd>${escape(lane)}</dd><dt>${t('媒体','Medium')}</dt><dd>${kind}</dd><dt>${t('コード','Code')}</dt><dd><strong>${escape(code)}</strong></dd></dl>
 <p class="status">${t('コードがターミナルに出たものと同じか確かめてください。','Check that the code matches your terminal.')}</p>
 <form method="post" action="/login/${escape(code)}"><label>${t('持ち主の名前','Owner name')} <input name="owner" autocomplete="username" required maxlength="64"></label><label>${t('持ち主のシークレット','Owner secret')} <input type="password" name="secret" autocomplete="current-password" required maxlength="128"></label><button type="submit">${t('許可する','Allow')}</button></form>
 <p class="note">${t('括りの持ち主でないとき・括りが 2 つ以上で選んでいないときは、サーバーが鍵を作らず、ターミナルに理由と直し方が出ます。自分で打っていないなら、このページを閉じてください。10 分で使えなくなります。','If you do not own the workspace, or you own two or more and did not choose one, the server does not create the key and your terminal shows why and how to fix it. If you did not run it yourself, close this page. It stops working after 10 minutes.')}</p>`,TITLE);
 }
-const laneRefused=(code,lane,workspace)=>laneForm(code,lane,workspace,403,`<p class="err">${t('確かめられませんでした。持ち主の名前とシークレットを確かめてください。5 回続けて間違えると 15 分閉じます。','Could not confirm. Check the owner name and the secret. After five failures in a row it is closed for 15 minutes.')}</p>`);
+const laneRefused=(code,lane,workspace,medium=null)=>laneForm(code,lane,workspace,403,`<p class="err">${t('確かめられませんでした。持ち主の名前とシークレットを確かめてください。5 回続けて間違えると 15 分閉じます。','Could not confirm. Check the owner name and the secret. After five failures in a row it is closed for 15 minutes.')}</p>`,medium);
 const laneDone=()=>page(200,`<h1>${t('できました。ターミナルに戻ってください','Done. Go back to your terminal')}</h1><p class="status">${t('鍵はターミナルが受け取りました。サーバーが数十秒で括りに結び付け、ターミナルが生きたかを確かめて括りの名を出します。このページは閉じて構いません。','The terminal has received the key. The server binds it to the workspace within a few tens of seconds, and the terminal checks it and shows the workspace name. You can close this page.')}</p>`,TITLE);
 const unusable=(status=410)=>page(status,`<h1>${t('このページは使えません','This page cannot be used')}</h1><p class="err" data-error="${status}">${t('期限（10 分）が切れたか、もう使われました。ターミナルで <code>thth login</code> をやり直してください。','It has expired (10 minutes) or has already been used. Run <code>thth login</code> again in your terminal.')}</p>`,TITLE);
 const busy=()=>page(409,`<h1>${t('確かめている途中です','Still checking')}</h1><p>${t('少し待ってから、このページを開き直してください。','Wait a moment and reload this page.')}</p>`,TITLE);
@@ -145,7 +147,7 @@ export async function loginRequest(request,env,url){
     if(request.method==='GET'){
       const state=await stub.state();
       if(state.status!==200)return unusable(state.status===404?404:410);
-      if(state.body.lane)return laneForm(code,state.body.lane,state.body.workspace);
+      if(state.body.lane)return laneForm(code,state.body.lane,state.body.workspace,200,'',state.body.medium??null);
       const pending=state.body.pending;
       if(typeof pending==='string'&&PERSON.test(pending)){
         let reported;
@@ -188,7 +190,7 @@ export async function loginRequest(request,env,url){
 async function laneAllow(stub,env,code,form,lane,workspace,medium=null){
   if([...form.keys()].sort().join(',')!=='owner,secret')return reply(400,{error:'invalid_request'});
   const name=form.get('owner');
-  if(!PERSON.test(name))return laneRefused(code,lane,workspace);
+  if(!PERSON.test(name))return laneRefused(code,lane,workspace,medium);
   const claimed=await stub.claim();
   if(claimed.status===409)return busy();
   if(claimed.status!==200)return unusable(claimed.status===404?404:410);
@@ -197,7 +199,7 @@ async function laneAllow(stub,env,code,form,lane,workspace,medium=null){
   catch{issued={status:503};}
   if(issued.status!==200){
     await stub.release();
-    if(issued.status===403)return laneRefused(code,lane,workspace);
+    if(issued.status===403)return laneRefused(code,lane,workspace,medium);
     return reply(503,{error:'login_unavailable'});
   }
   const placed=await stub.deliverLane(issued.body.bearer,name,issued.body.action);

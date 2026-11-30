@@ -215,6 +215,10 @@ test('T2: lane login with a medium: start accepts it, the page and the poll stay
   const owner=await person(),ws=workspace(),{code,token}=await begin({lane:'kopicha-sns',workspace:ws,medium:'kopicha'});
   const html=await(await page(code)).text();
   assert.ok(html.includes(ws)&&html.includes('kopicha-sns')&&html.includes('name="owner"'));
+  // 監査 6.1.0 の軽い 1: 頁に媒体が出る（どの媒体に結び付く鍵かを見てから許す）。間違えたときの頁にも出る。
+  assert.ok(html.includes('媒体')&&html.includes('<dd>kopicha</dd>'),'媒体が頁に無い');
+  const wrong=await(await allow(code,{owner:owner.id,secret:'not-the-secret'})).text();
+  assert.ok(/<dd>kopicha<\/dd>/.test(wrong));
   assert.equal((await allow(code,{owner:owner.id,secret:owner.secret})).status,200);
   const got=await(await poll(code,token)).json();sensitive.push(got.key);
   assert.deepEqual({...got,key:undefined},{key:undefined,owner:owner.id,lane:'kopicha-sns',workspace:ws});
@@ -240,6 +244,7 @@ test('T2: without a medium the three old shapes answer exactly as before and no 
     assert.ok(!JSON.stringify(row).includes('medium'),JSON.stringify(row));
   }
   const owner=await person(),{code,token}=await begin({lane:'gamma-desk'});
+  assert.ok((await(await page(code)).text()).includes('hub と h2d へは通れない'));   // 媒体の無い鍵はそう見せる
   assert.equal((await allow(code,{owner:owner.id,secret:owner.secret})).status,200);
   sensitive.push((await(await poll(code,token)).json()).key);
   const {actions}=await sync(owner);
