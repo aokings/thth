@@ -81,6 +81,23 @@ test('a lane request is kept in the workspace bundle and answered through worksp
   assert.ok(!(await control('account',name)).some(([k])=>k.startsWith('request:')));
 });
 
+// 段 T1: 部品の通り道（part_command）は Worker を変えずに載る（設計 第2版 §2.3 の 6）。欄（part・argv・carry）は形を変えずに VM へ渡る。
+test('a part_command request rides the workspace bundle unchanged and its answer comes back (T1, no Worker change)',async()=>{
+  const p=await person(),ws=workspace(),name=account(),value=bearer();
+  const tables={workspace_keys:[wsRow(value,ws)]};await sync(p,tables);
+  const sent={account:name,part:'hub',argv:['status','post','--state','working','--doing','申し送りを受けて再開'],
+    carry:{HUB_CWD:'/Users/x/Developer/gamma',HUB_SESSION:'s-1'}};
+  const pending=api('part_command',value,{...sent,workspace:ws});
+  let item;
+  for(let n=0;n<40&&!item;n++){item=(await sync(p,tables)).requests[0];if(!item)await new Promise(r=>setTimeout(r,50));}
+  assert.ok(item,'the request was handed over');
+  assert.equal(item.operation,'part_command');assert.equal(item.workspace,ws);
+  assert.deepEqual(item.body,sent,'part, argv and carry reach the VM as they were sent');
+  const answer={part:'hub',rc:0,stdout:'送った: gamma working\n',stderr:'',truncated:false,workspace:ws,medium:'gamma',lane:'gamma-desk'};
+  await sync(p,{...tables,workspace_results:[{request_id:item.request_id,workspace:ws,account:name,status:'done',result:answer}]});
+  const response=await pending;assert.equal(response.status,200);assert.deepEqual(await response.json(),answer);
+});
+
 test('keys do not cross: A workspace key in B bundle, a lane key in an account bundle, an account key in a workspace bundle are all 401 like an unknown key',async()=>{
   const p=await person(),q=await person(),a=workspace(),b=workspace(),name=account(),lane=bearer(),other=bearer(),plain=bearer();
   await sync(p,{keys:[keyRow(plain,name)],workspace_keys:[wsRow(lane,a)]});

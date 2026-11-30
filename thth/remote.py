@@ -674,6 +674,55 @@ def passthrough(argv) -> int | None:
     return rc if isinstance(rc, int) and 0 <= rc < 256 else 1
 
 
+PART_NAMES = ("hub", "h2d")   # 部品の通り道に渡す名前（通すかは VM の `server_parts.PARTS` が決める）
+
+
+def part_carry(env=None) -> dict:
+    """hub の Mac の入口が ssh に載せる 3 つの控え（作業フォルダとセッションの id）。空の物は運ばない。"""
+    env = os.environ if env is None else env
+    out = {"HUB_CWD": os.getcwd(), "HUB_SESSION": env.get("CLAUDE_CODE_SESSION_ID") or "",
+           "HUB_HOST_SESSION": env.get("CLAUDE_CODE_HOST_SESSION_ID") or ""}
+    return {k: v for k, v in out.items() if v}
+
+
+def part_passthrough(argv) -> int | None:
+    """`thth --lane <レーン> hub …` を、鍵で VM の hub に通す（段 T1・VM は `server_parts`）。
+
+    部品の名前でない・レーンを名指ししていないときは None。レーン無しの `thth hub …` は、手元に hub の命令が無いので
+    前向きに断る（`part_needs_lane`）。通すか・どの命令を通すかは VM と部品が決める。ここは頼んで、答えを出すだけ。
+    """
+    if not argv or argv[0] not in PART_NAMES:
+        return None
+    lane = current_lane()
+    if lane is None:
+        return _fail("part_needs_lane", f"`thth {argv[0]} …` はレーンの鍵で VM の {argv[0]} を打つ道です。`thth --lane <レーン> {argv[0]} …` と打ってください")
+    if lane.startswith(CONNECTOR_LANE):
+        # コネクタのレーンの名は同意の頁だけが付ける（login は `lane_reserved`）。この道には入れない。
+        return _fail("part_medium_unbound", f"レーン {lane} は AI のコネクタの鍵です。hub は手元の CLI のレーンの鍵で打ってください")
+    if load() is None:
+        return _fail("not_logged_in", f"レーン {lane} の鍵がありません。`thth login --lane {lane} --medium <媒体>` で受け取ってください")
+    account = lane_account()
+    if account is None:
+        return _fail("remote_config_invalid", "レーンの鍵のファイルに口座がありません。`thth login --lane` をやり直してください")
+    try:
+        value = call("part_command", account, part=argv[0], argv=list(argv[1:]), carry=part_carry())
+    except RemoteError as exc:
+        return _fail(exc.code)
+    expected = (load() or {}).get("workspace")
+    if expected is not None and value.get("workspace") != expected:
+        # VM の答えの括りが鍵のファイルの控えと違う: 出力を出さずに止める（取り違えた括りの中身を見せない）。
+        return _fail("workspace_mismatch", f"鍵のファイルの括り {expected} と、VM が答えた括りが違います")
+    out, err = value.get("stdout"), value.get("stderr")
+    if isinstance(out, str) and out:
+        sys.stdout.write(out)
+    if isinstance(err, str) and err:
+        sys.stderr.write(err)
+    if value.get("truncated"):
+        print("（答えが長いので途中で切りました）", file=sys.stderr)
+    rc = value.get("rc")
+    return rc if isinstance(rc, int) and 0 <= rc < 256 else 1
+
+
 def _wait(cfg, request_id):
     deadline = _clock() + POLL_MAX_SECONDS
     while True:

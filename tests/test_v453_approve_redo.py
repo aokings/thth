@@ -264,3 +264,48 @@ def test_first_approval_has_no_replaces_line(tmp_path, isolated_account_factory)
     pair, _acct = _setup(tmp_path, isolated_account_factory)
     first = run_thth(["approve", str(Path(pair["work"]) / REL)])
     assert "差し替わります" not in first.stdout and "承認済みです" not in first.stdout
+
+
+# ---------------------------------------------------------------- (5) 括りの名指しを VM へ運ぶ（6.0.3・段 6）
+
+def _wrapper_env_cmd(tmp_path):
+    """偽の ssh: VM で打つ命令の行（最後の引数）を書く。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    ssh = bin_dir / "ssh"
+    ssh.write_text('#!/bin/sh\nfor a; do last="$a"; done\nprintf "%s\\n" "$last" >> "' + str(log) + '"\n')
+    ssh.chmod(0o755)
+    wrapper = tmp_path / "thth"
+    wrapper.write_text(WRAPPER.read_text())
+    wrapper.chmod(0o755)
+    return wrapper, {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}, log
+
+
+def test_wrapperは手元のTHTH_WSをVMへ運び形の違う名は断る(tmp_path):
+    wrapper, env, log = _wrapper_env_cmd(tmp_path)
+    subprocess.run(["/bin/bash", str(wrapper), "board", "--json"], env={**env, "THTH_WS": "main"},
+                   text=True, timeout=30, check=True)
+    line = log.read_text().splitlines()[-1]
+    assert line.startswith("THTH_WS=main; export THTH_WS; ") and line.endswith("exec thth board --json"), line
+    subprocess.run(["/bin/bash", str(wrapper), "board"], env=env, text=True, timeout=30, check=True)
+    assert log.read_text().splitlines()[-1].startswith("THTH_WS=main; export THTH_WS; ")   # 名指しが無ければ main（期限つき）
+    subprocess.run(["/bin/bash", str(wrapper), "admin", "ws", "list"], env=env, text=True, timeout=30, check=True)
+    assert "THTH_WS" not in log.read_text().splitlines()[-1]          # 括りをまたぐ管理者の命令には付けない
+    for bad in ("Main", "main;id", "a b", "x" * 33, "-x", "main\nid"):
+        done = subprocess.run(["/bin/bash", str(wrapper), "board"], env={**env, "THTH_WS": bad},
+                              text=True, timeout=30, capture_output=True)
+        assert done.returncode == 2 and "THTH_WS" in done.stderr, bad
+    assert len(log.read_text().splitlines()) == 3                     # 断ったときは ssh を呼ばない
+
+
+def test_wrapperが名指し無しにmainを付けるのは期限の版まで():
+    import re
+    m = re.search(r"WRAPPER_DEFAULT_MAIN_UNTIL=(\d+)\.(\d+)\.(\d+)", WRAPPER.read_text())
+    assert m, "期限の印が無い"
+    version = tuple(int(x) for x in (WRAPPER.parents[1] / "thth" / "VERSION").read_text().split()[0].split("."))
+    assert version < tuple(int(x) for x in m.groups()), (
+        "版が期限に届いた。2 つ目の括りを開く前に、ラッパの「名指しが無ければ main」を外す（レーンは鍵の道か THTH_WS で名指し）")
+    from thth import cli
+    listed = re.search(r"maintain\|worker\|approval-worker\|serve-reports\|systemd\|admin\)", WRAPPER.read_text())
+    assert listed and set(listed.group(0).rstrip(")").split("|")) == set(cli.NO_NAME_COMMANDS)

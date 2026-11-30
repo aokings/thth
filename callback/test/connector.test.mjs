@@ -340,6 +340,7 @@ test('fence 3b: the real CLI first step of approve answers rc 1 (not a refusal);
   assert.equal(content(await callTool(tokens.access_token,'thth_approve',{account,files:['queue/b.md'],confirm:digest})).error,'confirm_required');
 });
 
+
 test('revocation: the owner page and RFC 7009 drop the connector (401 at the next call) and ask the VM to revoke the lane key',async()=>{
   const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
   const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);

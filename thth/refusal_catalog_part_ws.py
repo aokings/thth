@@ -212,4 +212,40 @@ ENTRIES = {
         "`tools/workspaces_check.py` で台帳の形を確かめ、誤りの行を直してください。",
         _LIST,
         "台帳は手で直さず `thth admin ws …` だけで書くと、途中の姿が読まれません。"),
+    # 段 T1: 部品の通り道（`thth --lane <レーン> hub …`・`thth/server_parts.py`）。
+    "part_unsupported": {
+        "kind": "refusal",
+        "why": "その部品の名前は、鍵で VM に通す部品の表にありません（通るのは hub だけ・h2d は関門ができてから）。何も打っていません。",
+        "fix": "`thth --lane <レーン> hub <hub の命令> …` の形で打ち直してください。",
+        "command": "thth --lane <レーン> hub status post --state working --doing \"…\"",
+        "better": "hub の命令の一覧は hub が持っています。表に無い命令は hub が理由と通る命令を添えて断るので、その答えを読むと次の一手が分かります。",
+        "doors": ("cli", "remote"), "since": "6.0.3"},
+    "part_not_open": {
+        "kind": "refusal",
+        "why": "h2d は、鍵の道で通してよい命令の一覧（MCP の口と同じ関門）が CLI の側にまだ無いので、通り道を開いていません。何も打っていません。",
+        "fix": "今は h2d の MCP の口か、これまでの打ち方で使ってください。開いたらリリースノートで知らせます。",
+        "command": None,
+        "better": "h2d に要る操作が決まっているなら、THTH の開発セッションに `thth report file` で伝えると、開く順の材料になります。",
+        "doors": ("cli", "remote"), "since": "6.0.3"},
+    "part_medium_unbound": {
+        "kind": "refusal",
+        "why": "このレーンの鍵には媒体の控えがありません（媒体を付けずに出した鍵・6.0.3 より前の鍵・AI のコネクタの鍵）。部品の通り道は、どの媒体として hub に書くかを鍵から決めるので、控えの無い鍵では開きません。何も打っていません。",
+        "fix": "媒体を付けて鍵を出し直してください。THTH の命令（board など）は今の鍵のまま通ります。AI のコネクタの鍵はこの道に入れないので、hub を打つのは手元の CLI のレーンの鍵で行ってください。",
+        "command": "thth login --lane <レーン> --medium <媒体>",
+        "better": "媒体の名は hub の名簿の project と同じ名にすると、hub の 1 行がそのレーンの媒体に正しく並びます。",
+        "doors": ("cli", "remote"), "since": "6.0.3"},
+    "part_needs_lane": {
+        "kind": "refusal",
+        "why": "`thth hub …`・`thth h2d …` は、レーンの鍵で VM の部品を打つ道です。レーンの名指しが無いので、どの鍵（どの括り・媒体）で打つかが決まりません。何も打っていません。",
+        "fix": "レーンを名指しして打ち直してください。",
+        "command": "thth --lane <レーン> hub status post --state working --doing \"…\"",
+        "better": "レーンの入口の文書に `thth --lane <レーン>` の 1 行を書いておくと、毎回の名指しを取り違えません。",
+        "doors": ("cli",), "since": "6.0.3"},
+    "part_unavailable": {
+        "kind": "refusal",
+        "why": "VM の hub が答えませんでした（入口が見つからない・120 秒で切れた）。書く命令（`status post` など）は、入ったかどうかが分かりません。",
+        "fix": "少し置いて、`thth --lane <レーン> hub status list` で入ったかを見てから、入っていなければ打ち直してください。",
+        "command": "thth --lane <レーン> hub status list",
+        "better": "続くときは運営者に知らせると、VM の hub の置き場と常駐を確かめてもらえます。THTH の命令（board など）はその間も通ります。",
+        "doors": ("cli", "remote"), "since": "6.0.3"},
 }
