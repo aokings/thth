@@ -1,6 +1,6 @@
 {
   "$comment": "THTH の画面の部品の表（正本）。設計 docs/設計_THTH画面_MCPApps_2026-11-27.md §1-3。版を上げるときは version を変える。柵は tests/test_mcp_ui_catalog.py。remote_tools は段 K のリモート MCP（thth.me/mcp・callback/src/mcp-tools.js）の道具の名で、その画面を付ける物（第24 11/28 の決め (1)・作り手 tools/render_mcp_ui.py）",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mimeType": "text/html;profile=mcp-app",
   "rules": [
     "画面の文は道具の結果（THTH の CLI の --json）から描く。AI が文を渡す口を作らない",
@@ -261,6 +261,307 @@
       "remote_tools": [
         "thth_analytics_report",
         "thth_morning"
+      ]
+    },
+    {
+      "id": "approvals",
+      "uri": "ui://thth/approvals",
+      "title": "承認",
+      "weight": "heavy",
+      "note": "会話の中の画面は CLI の手（masaru 11/29 夜「内でいいよ」）。画面で押した＝人が押した証明ではない。確かめはサーバの digest と 2 段の結び。設計 docs/設計_承認の画面_2026-11-29.md",
+      "tools": [],
+      "shows": [
+        "口座",
+        "承認を待つ原稿（予約の窓 -3d,+14d）",
+        "承認の台帳（状態ごとの数・新しい順）",
+        "止めている原稿",
+        "確定のカード（宛先の口座・日時・本文の全文・digest の頭 8 字）",
+        "hub の番号が要る口座の断り"
+      ],
+      "order": [
+        "宛先の口座",
+        "日時",
+        "原稿",
+        "本文",
+        "digest"
+      ],
+      "actions": [
+        {
+          "id": "read_ledger",
+          "calls": "thth_approvals",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "args": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                "x-thth-from-result": true
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "description_note": "読むだけ。画面から押しても、人が押した証明にはならない（この行動は何も書かない）"
+        },
+        {
+          "id": "read_waiting",
+          "calls": "thth_schedule",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "args": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                "x-thth-from-result": true
+              },
+              "unapproved": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "window": {
+                "type": "string",
+                "enum": [
+                  "-3d,+14d"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "unapproved",
+              "window"
+            ],
+            "additionalProperties": false
+          },
+          "description_note": "読むだけ。画面から押しても、人が押した証明にはならない（この行動は何も書かない）"
+        },
+        {
+          "id": "approve",
+          "calls": "thth_approve",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "description_note": "画面から押しても、人が押した証明にはならない。確かめは digest と、Worker が結ぶ 1 段目と 2 段目",
+          "args": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
+                "x-thth-from-result": true
+              },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?![-/])(?!.*\\\\)(?!.*//)(?!(?:.*/)?\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f]{1,300}$",
+                  "x-thth-from-result": true
+                }
+              },
+              "confirm": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{12,128}$",
+                "x-thth-from-result": true,
+                "description": "1 段目が返した確認の値（approve は digest）。省くと 1 段目"
+              }
+            },
+            "required": [
+              "account",
+              "files"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "hold",
+          "calls": "thth_hold",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "description_note": "画面から押しても、人が押した証明にはならない。確かめは digest と、Worker が結ぶ 1 段目と 2 段目",
+          "args": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
+                "x-thth-from-result": true
+              },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?![-/])(?!.*\\\\)(?!.*//)(?!(?:.*/)?\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f]{1,300}$",
+                  "x-thth-from-result": true
+                }
+              },
+              "until": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "description": "押した日から 7 日"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "画面から止めた"
+                ]
+              },
+              "confirm": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{12,128}$",
+                "x-thth-from-result": true,
+                "description": "1 段目が返した確認の値（approve は digest）。省くと 1 段目"
+              }
+            },
+            "required": [
+              "account",
+              "files",
+              "until",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "revoke",
+          "calls": "thth_revoke",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "description_note": "画面から押しても、人が押した証明にはならない。確かめは digest と、Worker が結ぶ 1 段目と 2 段目",
+          "args": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
+                "x-thth-from-result": true
+              },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?![-/])(?!.*\\\\)(?!.*//)(?!(?:.*/)?\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f]{1,300}$",
+                  "x-thth-from-result": true
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "画面から取り消した"
+                ]
+              },
+              "confirm": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{12,128}$",
+                "x-thth-from-result": true,
+                "description": "1 段目が返した確認の値（approve は digest）。省くと 1 段目"
+              }
+            },
+            "required": [
+              "account",
+              "files",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "withdraw",
+          "calls": "thth_withdraw",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "description_note": "画面から押しても、人が押した証明にはならない。確かめは digest と、Worker が結ぶ 1 段目と 2 段目",
+          "args": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
+                "x-thth-from-result": true
+              },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?![-/])(?!.*\\\\)(?!.*//)(?!(?:.*/)?\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f]{1,300}$",
+                  "x-thth-from-result": true
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "画面から出さないと決めた"
+                ]
+              },
+              "confirm": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{12,128}$",
+                "x-thth-from-result": true,
+                "description": "1 段目が返した確認の値（approve は digest）。省くと 1 段目"
+              }
+            },
+            "required": [
+              "account",
+              "files",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "wait_result",
+          "calls": "thth_result",
+          "remote": true,
+          "visibility": [
+            "app"
+          ],
+          "args": {
+            "type": "object",
+            "properties": {
+              "request_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}~[a-z][a-z0-9-]{0,31}$",
+                "x-thth-from-result": true
+              }
+            },
+            "required": [
+              "request_id"
+            ],
+            "additionalProperties": false
+          },
+          "description_note": "読むだけ。画面から押しても、人が押した証明にはならない（この行動は何も書かない）"
+        }
+      ],
+      "require_gate": "台帳の require_gate が true の口座（approvals の require_gate・approve の 1 段目の gate_required）は承認の釦を押せず、なぜ・どうすれば・より良くするには の断りを出す。番号の欄は画面に置かない",
+      "read_only": "読むだけの接続で書く道具を呼ぶと writes_not_allowed（Worker と VM の両方）。画面はそれを見たら書く釦をすべて消し、許し直しの 1 行を出す",
+      "remote_tools": [
+        "thth_approvals",
+        "thth_approve"
       ]
     }
   ]

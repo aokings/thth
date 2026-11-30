@@ -808,7 +808,7 @@ test('screen fence: clients that do not say the UI extension see the same initia
   assert.equal((await mcp(tokens.access_token,'resources/list')).error.code,-32601);
 });
 
-test('screen: a UI client gets resources, thth_board points at ui://thth/queue, the number reads at ui://thth/numbers, and the HTML has no outside address',async()=>{
+test('screen: a UI client gets resources, thth_board points at ui://thth/queue, the number reads at ui://thth/numbers, approvals and approve at ui://thth/approvals, and the HTML has no outside address',async()=>{
   const p=await person();
   const tokens=await connect(p);
   const init=await mcp(tokens.access_token,'initialize',UI_CLIENT);
@@ -816,13 +816,16 @@ test('screen: a UI client gets resources, thth_board points at ui://thth/queue, 
   const tools=(await mcp(tokens.access_token,'tools/list')).result.tools;
   assert.deepEqual(tools.filter(t=>'_meta' in t).map(t=>[t.name,t._meta]),[
     ['thth_analytics_report',{ui:{resourceUri:'ui://thth/numbers'}}],
+    ['thth_approvals',{ui:{resourceUri:'ui://thth/approvals'}}],
     ['thth_board',{ui:{resourceUri:'ui://thth/queue'}}],
-    ['thth_morning',{ui:{resourceUri:'ui://thth/numbers'}}]]);
-  assert.ok(tools.filter(t=>'_meta' in t).every(t=>t.annotations.readOnlyHint===true),'screens only on the read tools');
+    ['thth_morning',{ui:{resourceUri:'ui://thth/numbers'}}],
+    ['thth_approve',{ui:{resourceUri:'ui://thth/approvals'}}]]);
+  // 書く道具で画面が付くのは approve だけ（1 段目を確定のカードに描く・設計_承認の画面 §9 の 1）。
+  assert.deepEqual(tools.filter(t=>'_meta' in t&&t.annotations.readOnlyHint!==true).map(t=>t.name),['thth_approve']);
   assert.deepEqual(tools.map(t=>t.name),[...TOOLS.map(t=>t.name),'thth_result'],'the same tools, only the screen pointer is added');
   const listed=(await mcp(tokens.access_token,'resources/list')).result.resources;
-  assert.deepEqual(listed.map(r=>[r.uri,r.mimeType]),[['ui://thth/queue',UI_MIME],['ui://thth/numbers',UI_MIME]]);
-  for(const uri of ['ui://thth/queue','ui://thth/numbers']){
+  assert.deepEqual(listed.map(r=>[r.uri,r.mimeType]),[['ui://thth/queue',UI_MIME],['ui://thth/numbers',UI_MIME],['ui://thth/approvals',UI_MIME]]);
+  for(const uri of ['ui://thth/queue','ui://thth/numbers','ui://thth/approvals']){
     const read=(await mcp(tokens.access_token,'resources/read',{uri})).result.contents;
     assert.equal(read.length,1);assert.equal(read[0].mimeType,UI_MIME);
     const html=read[0].text;

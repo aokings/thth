@@ -42,7 +42,8 @@ const NEXT={
 };
 const COACH='THTH の道具です。あなたは持ち主のために動きます。書く道具（approve・revoke・withdraw・hold）は 2 段: confirm を省いて呼ぶと何をするか（approve は本文の全文）と確認の値だけが返ります。'+
   'その中身を省かず持ち主に見せ、そうすると言われたときだけ、同じ引数に confirm を付けて呼んでください。断りは {error, next} です。next に従ってください。'+
-  'pending が返ったら、あとで thth_result を同じ request_id で呼び、書く道具を送り直さないでください。';
+  'pending が返ったら、あとで thth_result を同じ request_id で呼び、書く道具を送り直さないでください。'+
+  '会話の中の画面は CLI の手です: 画面で押した物も、同じ書く道具の 2 段を通って VM の thth が行います（画面で押しても人が押した証明にはならず、確かめは digest）。';
 const RESULT_TOOL={name:'thth_result',title:'thth_result',description:'前に pending が返った道具の答えを request_id で取り出す（読むだけ）。まだなら少し置いてもう一度。書く道具を送り直さない',
   inputSchema:{type:'object',properties:{request_id:{type:'string',maxLength:96}},required:['request_id'],additionalProperties:false},
   annotations:{readOnlyHint:true,openWorldHint:false}};

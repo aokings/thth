@@ -1090,7 +1090,7 @@ def cmd_approve(args) -> int:
                 # 同じ goal・topic の広場の書き込み（題と id だけ・設計 3.8.0 §B2）。
                 _attach_plaza_related(prepared)
                 _show_first_stage(prepared, bundle, as_json=args.json, note=note,
-                                  pending_saved=pending_saved)
+                                  pending_saved=pending_saved, gate_note=gate_note)
             except topics_mod.ShelfBroken as e:
                 return _台帳が壊れている(e, as_json=args.json)
             # 1 段目は断りではない（依頼 3.8.2 件 3）。rc は従前どおり 1 のまま。
@@ -1720,7 +1720,7 @@ def _hold_of(path: str):
 
 
 def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str = "",
-                      pending_saved: bool | None = None) -> None:
+                      pending_saved: bool | None = None, gate_note: str | None = None) -> None:
     """一段目: **出す本文をすべて全文表示する**。原稿は書き換えない（確定待ちの控えだけ
     state に書く・設計 3.7.0 §B3）。`thth hold` で止めている原稿は「止めています」と添える（監査 5.31.0 L4）。"""
     holds = {one["path"]: h for one in prepared if (h := _hold_of(one["path"])) is not None}
@@ -1733,6 +1733,9 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
                      "status": "confirm_required", "command": "approve",
                      "account": accounts.pop() if len(accounts) == 1 else None,
                      "confirm": bundle,
+                     # ⑦: hub の番号が要る口座か（1 段目は断らない・確定に要る物を先に言う）。画面は釦を押せない形にする。
+                     "gate_required": bool(gate_note),
+                     "gate_note": gate_note.replace("1 本も承認していません。", "").strip() if gate_note else None,
                      "next": "本文の全文を持ち主に見せ、承認すると言われたら同じ引数に confirm を付けて呼ぶ"
                              f"（CLI は --confirm {bundle}） / show the full text, then call again with confirm",
                      "not_until_confirmed": True,
@@ -2225,6 +2228,8 @@ def cmd_approvals(args) -> int:
                   "at": h.get("at")} for h in holds]
     if args.json:
         _print_json({"account": args.account, "ok": True, "ledger": approval_ledger.path_for(args.account),
+                     # ⑦: 確定に hub の番号が要る口座か（承認の画面が釦を押せない形にする・設計_承認の画面 2-3）。
+                     "require_gate": _requires_gate(args.account),
                      "items": rows, "holds": hold_rows, "holds_problem": holds_problem})
         return 0
     for h in hold_rows:
