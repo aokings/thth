@@ -174,25 +174,13 @@ def test_VM_の外の置き方は印が無ければ今までどおり(root, monk
     assert cli._require_workspace_name(["board"]) is None
 
 
-def test_逃がしの印で_VM_でも名指し無しを_main_と読む(server):
+def test_逃がしの印は期限の版で外した_置いてもVMで名指し無しを断る(server):
+    """逃がしの印 `ws/.name-optional` は 6.2.0 で外した（期限の柵が止めた・2 つ目の括りの前）。置いても逃げない。"""
     (server / "ws").mkdir()
-    (server / "ws" / accounts.NAME_OPTIONAL_MARK).write_text("")
-    assert accounts.workspace_name_required() is False
-    assert cli._require_workspace_name(["board"]) is None
-    assert accounts.current_workspace() == accounts.MAIN_WS
-    # 印 .name-required があっても逃がしが勝つ（版を戻さずに touch 1 つで逃がす）。
-    (server / "ws" / accounts.NAME_REQUIRED_MARK).write_text("")
-    assert accounts.workspace_name_required() is False
-
-
-def test_逃がしの印は版の期限まで():
-    """逃がしの印 `ws/.name-optional` は NAME_OPTIONAL_UNTIL の版まで。届いたら逃がしの道ごと外す（2 つ目の括りの前）。"""
-    from pathlib import Path
-    version = tuple(int(x) for x in Path(__file__).resolve().parents[1].joinpath("thth", "VERSION").read_text().split()[0].split("."))
-    until = tuple(int(x) for x in accounts.NAME_OPTIONAL_UNTIL.split("."))
-    assert version < until, (
-        f"版 {version} が逃がしの印の期限 {accounts.NAME_OPTIONAL_UNTIL} に届いた。"
-        "accounts.NAME_OPTIONAL_MARK と workspace_name_optional() を外して、VM では必ず名指しが要る形にする")
+    (server / "ws" / ".name-optional").write_text("")
+    assert accounts.workspace_name_required() is True
+    assert cli._require_workspace_name(["board"]) is not None
+    assert not hasattr(accounts, "NAME_OPTIONAL_MARK") and not hasattr(accounts, "workspace_name_optional")
 
 
 def test_柵_VM_でも単位の命令は断られない(server, monkeypatch):

@@ -398,12 +398,8 @@ MAIN_MOVING_MARK = "MOVING"
 # が括りの中の命令を名指し（`THTH_WS`・鍵）無しでは断る。6.1.0 からは VM（`server_install()`）なら印が無くても断る。
 # 印は、VM の外（手元の試しの置き場など）で同じ断りを立てたいときに使う。
 NAME_REQUIRED_MARK = ".name-required"
-# 段 6 の逃がしの印（6.1.0・masaru 11/30「入れる・1 週間は待たない」）。`<共通の根>/ws/.name-optional` があれば、
-# VM でも印 `.name-required` があっても、名指しの無い打ち方を今までどおり main と読む。版のあとに見落とした呼び手が
-# 出ても、版を戻さずに `touch` 1 つで逃がすための物。期限は NAME_OPTIONAL_UNTIL の版まで（版がそこに届くと
-# tests/test_ws_name_required.py が赤になり、逃がしの道ごと外すのを止めない）。2 つ目の括りを開く前に外す。
-NAME_OPTIONAL_MARK = ".name-optional"
-NAME_OPTIONAL_UNTIL = "6.2.0"
+# 段 6 の逃がしの印 `ws/.name-optional`（6.1.0〜6.2.0 の前）は、期限の版 6.2.0 で外した（柵
+# tests/test_ws_name_required.py::test_逃がしの印は版の期限まで が止めた・2 つ目の括りの前）。印を置いても逃げない。
 WS_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _WS_CTX: contextvars.ContextVar = contextvars.ContextVar("thth_workspace", default=None)
 
@@ -438,19 +434,12 @@ def server_install() -> bool:
         return False
 
 
-def workspace_name_optional() -> bool:
-    """段 6 の逃がしの印があるか（あれば名指しの無い打ち方を main と読む・NAME_OPTIONAL_UNTIL の版まで）。"""
-    return os.path.lexists(os.path.join(workspaces_base(), NAME_OPTIONAL_MARK))
-
-
 def workspace_name_required() -> bool:
     """括りを名指ししない打ち方を断るか（段 6）。
 
     6.1.0 から: VM の据え付け（`server_install()`）なら印が無くても断る。VM の外は印 `.name-required` があれば断る。
-    逃がしの印 `.name-optional` があれば、どちらでも断らない（今までどおり main と読む）。
+    6.2.0 で逃がしの印 `.name-optional` を外した（置いても断る）。
     """
-    if workspace_name_optional():
-        return False
     return os.path.lexists(os.path.join(workspaces_base(), NAME_REQUIRED_MARK)) or server_install()
 
 

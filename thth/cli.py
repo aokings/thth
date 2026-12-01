@@ -6515,8 +6515,8 @@ def _require_workspace_name(argv) -> int | None:
     """段 6（設計 §8 R11）: 印のある置き場（VM）で、括りを名指ししない打ち方を断る。
 
     名指しは `THTH_WS`（鍵の道は VM が付ける・timer は `_enter_account_workspace` が付ける）。
-    6.1.0 から VM（`accounts.server_install()`）では印が無くても断る。逃がしの印 `ws/.name-optional` があれば
-    断らない（`accounts.NAME_OPTIONAL_UNTIL` の版まで）。VM の外では印 `ws/.name-required` があるときだけ断る。
+    6.1.0 から VM（`accounts.server_install()`）では印が無くても断る（6.2.0 で逃がしの印 `ws/.name-optional` を
+    外した）。VM の外では印 `ws/.name-required` があるときだけ断る。
     """
     if os.environ.get(accounts_mod.WS_ENV):
         return None

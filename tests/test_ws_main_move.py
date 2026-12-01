@@ -165,7 +165,7 @@ def test_marks_match_the_code():
 
 def test_r11_default_main_is_gone_on_the_server():
     """R11: 名指しの無い打ち方を main と読む期限（6.1.0）は、段 6 の替えで済んだ。VM では印が無くても名指しが要る
-    （柵の本体は tests/test_ws_name_required.py。逃がしの印の期限 NAME_OPTIONAL_UNTIL もそこで止める）。"""
+    （柵の本体は tests/test_ws_name_required.py。逃がしの印は 6.2.0 で外した）。"""
     from thth import accounts
     assert not hasattr(accounts, "MAIN_DEFAULT_UNTIL")
     assert callable(accounts.server_install)
