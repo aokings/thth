@@ -668,6 +668,22 @@ def due_replies_lines(results) -> list:
     return lines
 
 
+def _now_note(rej, files, account_name: str, bypass_pace: bool) -> dict:
+    """`thth throw --now` でオートセットの原稿が `future` で落ちたときの添え書き（監査 6.2.0 の軽い 12）。"""
+    if not bypass_pace or rej.reason != "future":
+        return {}
+    from . import autoset as autoset_mod
+    qf = next((one for one in files if one.path == rej.file), None)
+    if qf is None or not autoset_mod.is_autoset(qf.front_matter):
+        return {}
+    at = autoset_mod.placement(autoset_mod.load(account_name), qf)
+    when = jst.iso(at)[:16] if isinstance(at, datetime.datetime) else "置いた時刻"
+    return {"note": (f"オートセットの原稿は、THTH が置いた時刻（{when}）より前には --now でも出しません"
+                     "（--now が外すのは夜と最短の間隔だけ）。今すぐ出すなら publish_by を publish_at に書き換えて"
+                     f"承認し直します。置き直すなら thth autoset {account_name} --replace。"
+                     "より良くするには: 早く出したい原稿は名前を束の前のほうにすると、早い日に置かれます")}
+
+
 def _append_run(state_dir: str, account_name: str, run_id: str, mode: str, action: str,
                  file: str | None, post_id: str | None, now, *, status: str, error: str | None,
                  topic: str | None = None, mismatch_fields: list | None = None,
@@ -1009,11 +1025,16 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
     # ときの上限」であって、間隔を上書きしない）。
     # 6.2.0: オートセット（`publish_by`）の原稿を置く・遅れた束を置き直す（口座のロックの中・承認は通らない）。
     # 置き方の不調で投稿の経路を壊さない（置けなければ select が `autoset_unplaced` で待たせるだけ）。
+    # 監査 6.2.0 の軽い 11: 置くのに読んだ並びを、下のループの 1 周目にそのまま使う（原稿を 2 回読まない・
+    # maintain は原稿を書き換えない）。オートセットの原稿が無ければ maintain を呼ばない。
+    prefetched = None
     if not article_media.is_article_account(account_cfg):
         try:
             from . import autoset as autoset_mod
-            for event in autoset_mod.maintain(account_name, account_cfg,
-                                              list_queue_files(account_cfg, tree_sha=synced_sha), now=now):
+            prefetched = list_queue_files(account_cfg, tree_sha=synced_sha)
+            has_autoset = any(not qf.malformed and autoset_mod.touches(qf.front_matter) for qf in prefetched)
+            for event in (autoset_mod.maintain(account_name, account_cfg, prefetched, now=now)
+                          if has_autoset else []):
                 log(f"オートセット: {event['bundle']} の {event['n']} 本を置きました（{event['why']}・"
                     f"置き直し {event['moved']} 本・置き切れない {event['overflow']} 本）")
         except Exception as exc:  # noqa: BLE001
@@ -1076,7 +1097,8 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
         # 照合先は**この run が同期を確認した OID に固定する**（外部レビュー第 5 巡
         # P1）。ループの 2 周目以降も同じ OID を使う——書き戻しで HEAD が進んでも、
         # 「この run が確かめた状態」を動かさないため。
-        files = list_queue_files(account_cfg, tree_sha=synced_sha)
+        files, prefetched = (prefetched, None) if prefetched is not None else (
+            list_queue_files(account_cfg, tree_sha=synced_sha), None)
         last_at = last_post_at(files, account_name)
         if run_last_post_at is not None:
             # この run の中で自分が投げた分は disk の実測 posted_at より優先する
@@ -1120,7 +1142,8 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
                 # C）。account_mismatch は他アカウントのファイル由来のノイズなので
                 # 除く（report.py の queue_summary と同じ流儀）。
                 rejections = [
-                    {"file": os.path.basename(rej.file), "reason": rej.reason}
+                    {"file": os.path.basename(rej.file), "reason": rej.reason,
+                     **_now_note(rej, files, account_name, bypass_pace)}
                     for rej in result.rejections if rej.reason != "account_mismatch"
                 ]
                 return ThrowResult(exit_code=0, mode=mode, action="none", message=msg,

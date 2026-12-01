@@ -84,6 +84,26 @@ def show(ws: str) -> dict:
             "folder": _dir_of(ws), "accounts": _account_count(ws)}
 
 
+# 監査 6.2.0 の軽い 9: Mac のラッパ（`bin/thth-remote`）は名指しが無ければ main を付ける（masaru 12/2「はい、残す」）。
+# 外す条件は「2 つ目の括りを開く前」。ラッパは Mac の写しなので、VM の側からは同じ版の repo の写しの印を見る。
+WRAPPER_ENV = "THTH_WRAPPER_PATH"
+WRAPPER_MARK = "WRAPPER_DEFAULT_MAIN_UNTIL="
+
+
+def wrapper_path() -> str:
+    return os.environ.get(WRAPPER_ENV) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "thth-remote")
+
+
+def wrapper_keeps_default_main() -> bool:
+    """ラッパの写しに「名指しが無ければ main」の印が残っているか（写しが無い＝pip の入れ方なら False）。"""
+    try:
+        with open(wrapper_path(), encoding="utf-8") as fh:
+            return WRAPPER_MARK in fh.read()
+    except OSError:
+        return False
+
+
 def add(ws: str, *, lead: str, owner: str = "masaru") -> dict:
     if not accounts.WS_NAME.match(ws or ""):
         raise accounts.WorkspaceError("workspace_name_invalid")
@@ -92,6 +112,9 @@ def add(ws: str, *, lead: str, owner: str = "masaru") -> dict:
         raise accounts.WorkspaceError("workspace_exists")
     new = json.loads(json.dumps(data))
     new["workspaces"][ws] = {"owner": owner, "lead": lead, "created": _now()[:10]}
+    if len(new["workspaces"]) >= 2 and wrapper_keeps_default_main():
+        # 2 つ目の括りを開くと、名指しの無い Mac の打ち方が黙って main に入る。先に外す（何も書かない）。
+        raise accounts.WorkspaceError("wrapper_default_main")
     if len(new["workspaces"]) >= 2:
         new["unlisted"] = None  # 表に無い媒体を main に混ぜない（共通の層 §8.1 S2）
     new["updated_at"] = _now()

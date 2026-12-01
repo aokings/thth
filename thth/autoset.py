@@ -57,6 +57,8 @@ PROJECT_GAP = datetime.timedelta(minutes=10)
 PROJECT_RETRIES = 8
 # 置いた時刻をこれだけ過ぎても出ていなければ置き直す（§8-2 の 5・推し: 最短の間隔と同じ長さ。0 の口座は 2 時間）。
 LATE_FALLBACK = datetime.timedelta(hours=2)
+# その日の最後に置く時刻を夜の始まりのこれだけ前までにする（監査 6.2.0 の軽い 2）。
+END_MARGIN = datetime.timedelta(minutes=15)
 # 夜の時間の無い口座の夜（`post_jitter.DEFAULT_NIGHT` と同じ・§5-1）。
 DEFAULT_NIGHT = ("22:00", "06:00")
 # 「通る直し方」の日付を探す先（出し切り日から）。
@@ -241,10 +243,19 @@ def open_window(day: datetime.date, night) -> tuple:
     return start, end
 
 
+def deadline_for(by: datetime.date, account_cfg) -> datetime.datetime:
+    """出し切りの時刻: 出し切り日の夜の始まりと、出し切り日の翌日 0 時の早いほう（§2-4）。
+
+    監査 6.2.0 の軽い 3: 夜の始まりが 0 時を越える口座（例 01:00〜07:00）で、出し切りが翌日にずれていた。"""
+    end = open_window(by, night_of(account_cfg))[1]
+    midnight = datetime.datetime.combine(by + datetime.timedelta(days=1), datetime.time(0, 0), tzinfo=jst.JST)
+    return min(end, midnight)
+
+
 def deadline_of(fm, account_cfg) -> datetime.datetime:
-    """出し切りの時刻（出し切り日の開いている時間の終わり・§2-4）。読めなければ ValueError。"""
+    """出し切りの時刻（`deadline_for`・§2-4）。読めなければ ValueError。"""
     spec = spec_of(fm)
-    return open_window(spec.by, night_of(account_cfg))[1]
+    return deadline_for(spec.by, account_cfg)
 
 
 def start_of(fm, account_cfg) -> datetime.datetime | None:
@@ -370,6 +381,7 @@ class _Day:
     weight: float
     segments: list
     hard: int
+    part: float = 1.0            # その日の開いている時間のうち置ける割合（当日の残り・出し切りの日の早じまい）
 
 
 def _days(*, account, start, deadline, night, occupied, day_counts, daily_max, spacing) -> list:
@@ -381,13 +393,18 @@ def _days(*, account, start, deadline, night, occupied, day_counts, daily_max, s
         if ws >= deadline:
             break
         lo = max(ws, _ceil_minute(start))
-        hi = min(we, deadline) - _MINUTE
+        # 夜の始まりの END_MARGIN 前までに置く（秒の揺らし・順番待ちで夜に入らない・監査 6.2.0 の軽い 2）。
+        full_hi = we - END_MARGIN
+        hi = min(full_hi, deadline - _MINUTE)
         if lo <= hi:
             occ = [at for at in occupied if lo - spacing < at < hi + spacing]
             segs = _segments(lo, hi, occ, spacing)
             cap = sum(_capacity(seg, spacing) for seg in segs)
             hard = max(0, min(daily_max - day_counts.get(day, 0), cap))
-            out.append(_Day(day, day_weight(account, day), segs, hard))
+            # 当日の残り（夜の手前で置く・止まった明けの置き直し）は、残りの開いている時間の割合で重みを掛ける
+            # （監査 6.2.0 の軽い 1・設計 §5-6）。
+            part = min(1.0, max(0.0, (hi - lo + _MINUTE) / (full_hi - ws + _MINUTE)))
+            out.append(_Day(day, day_weight(account, day) * part, segs, hard, part))
         day += datetime.timedelta(days=1)
         if day > deadline.date() + datetime.timedelta(days=1):
             break
@@ -403,7 +420,7 @@ def _allocate(n: int, days: list) -> tuple:
     soft_hi = math.ceil(mean * 1.5)
     lower = int(math.floor(mean / 2))
     uppers = [min(day.hard, soft_hi) for day in days]
-    lowers = [min(lower, up) for up in uppers]
+    lowers = [min(int(math.floor(lower * day.part)), up) for day, up in zip(days, uppers)]
     total_w = sum(day.weight for day in days)
     targets = [n * day.weight / total_w for day in days]
     counts = [max(lo, min(up, int(math.floor(t)))) for lo, up, t in zip(lowers, uppers, targets)]
@@ -567,13 +584,20 @@ def _reply_time(item, base, *, account, night, start):
         day = base.date() + datetime.timedelta(days=item.gap)
         ws, we = open_window(day, night)
         ws = max(ws, _ceil_minute(start))
-        span = int((we - ws).total_seconds() // 60) - 1
+        span = int((we - END_MARGIN - ws).total_seconds() // 60)
         if span < 0:
             return None
         return ws + datetime.timedelta(minutes=int(math.floor(u * (span + 1))))
     minutes = REPLY_MIN + int(math.floor(u * (REPLY_MAX - REPLY_MIN + 1)))
     at = base.replace(second=0, microsecond=0) + datetime.timedelta(minutes=minutes)
-    return max(at, _ceil_minute(start))
+    at = max(at, _ceil_minute(start))
+    # 根が夕方の終わりなら、返信も夜の始まりの手前に収める（根の 2 分後より前にはしない・監査 6.2.0 の軽い 2）。
+    for day in (base.date(), base.date() - datetime.timedelta(days=1)):
+        ws, we = open_window(day, night)
+        if ws <= base < we:
+            at = max(min(at, we - REPLY_MIN * _MINUTE), base.replace(second=0, microsecond=0) + REPLY_MIN * _MINUTE)
+            break
+    return at
 
 
 def earliest_by(items, *, account, account_cfg, start, by: datetime.date, occupied=(), day_counts=None,
@@ -583,7 +607,7 @@ def earliest_by(items, *, account, account_cfg, start, by: datetime.date, occupi
     fit = better = None
     for extra in range(1, SEARCH_DAYS + 1):
         day = by + datetime.timedelta(days=extra)
-        deadline = open_window(day, night)[1]
+        deadline = deadline_for(day, account_cfg)
         found = plan(items, account=account, account_cfg=account_cfg, start=start, deadline=deadline,
                      occupied=occupied, day_counts=day_counts, avoid=avoid, anchors=anchors)
         if found.overflow:
@@ -675,7 +699,7 @@ def row_for(data: dict, path: str, sha) -> dict | None:
 def placement(data: dict, qf):
     """select の見る時刻。置いてあれば時刻、無ければ `Unplaced`（置き切れなかったら `overflow=True`）。"""
     row = row_for(data, qf.path, qf.front_matter.get("approved_sha"))
-    if row is None:
+    if row is None or row.get("blocked"):
         return Unplaced(False)
     if row.get("overflow"):
         return Unplaced(True)
@@ -802,17 +826,65 @@ def _anchors(files, account) -> dict:
     return out
 
 
-def _row(item: Item, at, *, sha, spec, now, replaced=0, overflow=False) -> dict:
-    return {"file": item.name, "placed_at": jst.iso(at) if at is not None else None, "overflow": bool(overflow),
-            "reply": not item.root, "sha": sha, "from": spec.frm.isoformat() if spec.frm else None,
-            "by": spec.by.isoformat(), "algo": ALGO, "placed_on": jst.iso(now), "replaced": replaced}
+def _row(item: Item, at, *, sha, spec, now, replaced=0, overflow=False, blocked=None) -> dict:
+    row = {"file": item.name, "placed_at": jst.iso(at) if at is not None else None, "overflow": bool(overflow),
+           "reply": not item.root, "sha": sha, "from": spec.frm.isoformat() if spec.frm else None,
+           "by": spec.by.isoformat(), "algo": ALGO, "placed_on": jst.iso(now), "replaced": replaced}
+    if blocked:
+        row["blocked"] = blocked
+    return row
+
+
+# select の見立て（監査 6.2.0 の危ない 1）。`ok` は時刻のほかに止める理由が無い・`wait` は返信が返信先の出るのを
+# 待っている（枠を取らない返信なので行は残す・遅れには数えない）・それ以外の値は止めている理由（枠を取らせない）。
+OK = "ok"
+WAIT = "wait"
+
+
+def select_view(files, account: str, account_cfg: dict, now) -> dict | None:
+    """オートセットの原稿ごとに、select が時刻のほかの理由で止めているか（鍵 → `ok`／`wait`／止める理由）。
+
+    select の 1 段目（`_validate_all`・時刻に依らない検査）をそのまま当て、2 段目のうち時刻の枠と関係の無い
+    出さない期限（`not_after`）だけを足す。時刻・夜・最短の間隔・1 日の上限は「時刻の理由」なので数えない。
+    読めなければ None（呼ぶ側は今までどおり全部を `ok` として扱う）。"""
+    from . import queuefile, select as select_mod
+    now = jst.to_jst(now)
+    try:
+        recent = select_mod.recent_posted_texts(files, account_name=account, media=account_cfg["media"], now=now)
+        validated, rejections, _tm, _nr = select_mod._validate_all(
+            files, account_name=account, account_cfg=account_cfg, recent_texts=recent)
+    except Exception:  # noqa: BLE001 — 見立てが作れなくても置き方は止めない（今までどおり）
+        return None
+    out = {}
+    for qf, *_rest in validated:
+        if not is_autoset(qf.front_matter):
+            continue
+        key = key_of(qf.path)
+        if key is None:
+            continue
+        out[key] = queuefile.NOT_AFTER_PASSED if queuefile.not_after_blocks(qf.front_matter, now) else OK
+    by_path = {qf.path: qf for qf in files}
+    for rej in rejections:
+        qf = by_path.get(rej.file)
+        if qf is None or qf.malformed or not is_autoset(qf.front_matter):
+            continue
+        key = key_of(qf.path)
+        if key is None or key in out:
+            continue
+        waiting = select_mod.waiting_target(rej.reason) is not None
+        out[key] = WAIT if waiting and select_mod.is_reply(qf.front_matter) else str(rej.reason)
+    return out
 
 
 def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False, why: str | None = None) -> list:
-    """置いていない原稿を置き、遅れた束を置き直す（口座の回・承認の確定・`--replace` が呼ぶ）。
+    """置いていない原稿を置き、遅れた行を置き直す（口座の回・承認の確定・`--replace` が呼ぶ）。
 
     返り値は起きたことの行（`{"bundle", "why", "n", "moved", "overflow"}`・log と board 用）。承認は通らない
-    （指紋は変わらない）。**出た分と置いたままの分は動かさない**（置き直すのは、まだ出ていない分を今から）。
+    （指紋は変わらない）。**出た分と置いたままの分は動かさない**。
+
+    監査 6.2.0 の危ない 1: select が時刻のほかの理由で止めている原稿（`not_after` 切れ・重複本文・字数・返信先が
+    決まらないなど）には枠を取らせない（行は `blocked` に理由だけを持つ）。遅れに数えるのは止められていない行
+    だけで、置き直すのは時刻を過ぎた（遅れた）行と、その返信だけ。束の全部を置き直すのは `--replace`（force）。
     """
     if account_problem(account_cfg) is not None:
         return []
@@ -825,6 +897,7 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
         live = {key for _qf, key, _spec in open_items}
         # 出た・取り消した・閉じた原稿の行は外す（ほかの行は動かさない）。
         data["items"] = {k: v for k, v in data["items"].items() if k in live}
+        view = select_view(files, account, account_cfg, now) if open_items else None
         groups: dict = {}
         for qf, key, spec in open_items:
             groups.setdefault(bundle_id(spec), []).append((qf, key, spec))
@@ -833,35 +906,61 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
         late_after = late_of(account_cfg)
         for bid, members in sorted(groups.items()):
             spec = members[0][2]
-            deadline = open_window(spec.by, night_of(account_cfg))[1]
+            deadline = deadline_for(spec.by, account_cfg)
             if now >= deadline:
                 continue  # 出し切りを過ぎた束は置かない（select が autoset_deadline_passed で要確認に出す）
             begin = start_of(members[0][0].front_matter, account_cfg)
             start = max(now, begin) if begin is not None else now
+
+            def state(key):
+                return (view or {}).get(key, OK)
+
+            # 止められている原稿は枠を取らない（行は理由だけ・止まりが解けたら次の回が「新しく」置く）。
+            active = []
+            for qf, key, s in members:
+                reason = state(key)
+                if reason not in (OK, WAIT):
+                    old = data["items"].get(key)
+                    if old is None or old.get("blocked") != reason or old.get("sha") != qf.front_matter.get("approved_sha"):
+                        data["items"][key] = _row(_item_of(qf, key, s), None, sha=qf.front_matter.get("approved_sha"),
+                                                  spec=s, now=now, blocked=reason)
+                    continue
+                active.append((qf, key, s))
             valid = {}
-            for qf, key, _spec in members:
+            for qf, key, _spec in active:
                 row = data["items"].get(key)
-                if row is not None and row.get("sha") == qf.front_matter.get("approved_sha"):
+                if (row is not None and row.get("sha") == qf.front_matter.get("approved_sha")
+                        and not row.get("blocked")):
                     valid[key] = row
-            late = any(not row.get("overflow") and (jst.parse(row.get("placed_at")) or now) + late_after < now
-                       for row in valid.values())
-            replace = force or late
-            if replace:
-                todo = members
-                moved_keys = {key for _qf, key, _s in members}
+            late_keys = {key for key, row in valid.items()
+                         if state(key) == OK and not row.get("overflow")
+                         and (jst.parse(row.get("placed_at")) or now) + late_after < now}
+            if force:
+                todo_keys = {key for _qf, key, _s in active}
             else:
-                todo = [m for m in members if m[1] not in valid or valid[m[1]].get("overflow")]
-                moved_keys = set()
+                todo_keys = {key for _qf, key, _s in active if key not in valid or valid[key].get("overflow")}
+                todo_keys |= late_keys
+            # 置き直す根の返信も一緒に動かす（根のあと・gap_days の日を保つ）。
+            names = {key: os.path.basename(qf.path) for qf, key, _s in active}
+            grew = True
+            while grew:
+                grew = False
+                moving = {names[key] for key in todo_keys}
+                for qf, key, _s in active:
+                    if key not in todo_keys and _parent(qf) in moving:
+                        todo_keys.add(key)
+                        grew = True
+            todo = [m for m in active if m[1] in todo_keys]
             if not todo:
                 continue
-            exclude = {key for _qf, key, _s in todo}
-            occupied, day_counts = _context(files, account, account_cfg, now, data, exclude=exclude)
+            moved_keys = todo_keys & set(valid)
+            occupied, day_counts = _context(files, account, account_cfg, now, data, exclude=todo_keys)
             items = [_item_of(qf, key, s) for qf, key, s in todo]
             found = plan(items, account=account, account_cfg=account_cfg, start=start, deadline=deadline,
                          occupied=occupied, day_counts=day_counts, avoid=avoid, anchors=anchors)
             moved = 0
             for (qf, key, s), item in zip(todo, items):
-                old = data["items"].get(key) if key in valid else None
+                old = valid.get(key)
                 replaced = (old or {}).get("replaced", 0)
                 at = found.times.get(item.name)
                 if key in moved_keys and old is not None and old.get("placed_at") != (jst.iso(at) if at else None):
@@ -869,7 +968,8 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
                     moved += 1
                 data["items"][key] = _row(item, at, sha=qf.front_matter.get("approved_sha"), spec=s, now=now,
                                           replaced=replaced, overflow=at is None)
-            event = {"at": jst.iso(now), "bundle": bid, "why": why or ("late" if late else "force" if force else "new"),
+            event = {"at": jst.iso(now), "bundle": bid,
+                     "why": why or ("late" if late_keys else "force" if force else "new"),
                      "n": len(todo), "moved": moved, "overflow": len(found.overflow)}
             data["log"].append(event)
             events.append(event)
@@ -890,7 +990,7 @@ def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now
     fm = prepared_items[0][1]
     spec = spec_of(fm)
     night = night_of(account_cfg)
-    deadline = open_window(spec.by, night)[1]
+    deadline = deadline_for(spec.by, account_cfg)
     begin = start_of(fm, account_cfg)
     start = max(now, begin) if begin is not None else now
     data = load(account)
@@ -910,8 +1010,10 @@ def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now
            "per_day": {}, "times": {}, "problem": None, "fix_by": None, "better_by": None}
     if now >= deadline:
         out["problem"] = BY_INVALID
-        out["text"] = (f"{BY_INVALID}: 出し切り日 {spec.by.isoformat()} はもう過ぎています（"
-                       f"{queue_minute(deadline)} まで）。延ばすなら publish_by を今日より後の日付に書き換えてください")
+        out["text"] = (f"{BY_INVALID}: 出し切り日 {spec.by.isoformat()} はもう過ぎています（{queue_minute(deadline)} まで）。\n"
+                       "なぜ: 承認は「その日まで」の約束なので、過ぎた期間では 1 本も置けません。\n"
+                       "通る直し方: publish_by を今日より後の日付に書き換えて、もう一度 thth approve を打ちます。\n"
+                       "より良くするには: 口座が止まる日を見込んで 1〜2 日の余りを持たせると、残りの日に置き直せます。")
         return out
     found = plan(items, account=account, account_cfg=account_cfg, start=start, deadline=deadline,
                  occupied=occupied, day_counts=day_counts, avoid=avoid, anchors=anchors)
@@ -996,7 +1098,7 @@ def bundles(account: str, account_cfg: dict, files, *, now) -> list:
     out = []
     for bid, members in sorted(groups.items()):
         spec = members[0][1]
-        deadline = open_window(spec.by, night_of(account_cfg))[1]
+        deadline = deadline_for(spec.by, account_cfg)
         posted = [qf for qf, _s in members if qf.front_matter.get("status") == "posted" or qf.front_matter.get("post_id")]
         open_rows = [(qf, row_for(data, qf.path, qf.front_matter.get("approved_sha"))) for qf, _s in members
                      if qf not in posted]
@@ -1005,11 +1107,13 @@ def bundles(account: str, account_cfg: dict, files, *, now) -> list:
             at = jst.parse(qf.front_matter.get("posted_at")) if isinstance(qf.front_matter.get("posted_at"), str) else None
             if at is not None:
                 per_day[at.date().isoformat()] = per_day.get(at.date().isoformat(), 0) + 1
-        overflow, unplaced = [], []
+        overflow, unplaced, blocked = [], [], []
         for qf, row in open_rows:
             at = jst.parse(row.get("placed_at")) if row and isinstance(row.get("placed_at"), str) else None
             if row is None:
                 unplaced.append(os.path.basename(qf.path))
+            elif row.get("blocked"):
+                blocked.append(os.path.basename(qf.path))  # select がほかの理由で止めている（枠を取らない）
             elif row.get("overflow") or at is None:
                 overflow.append(os.path.basename(qf.path))
             elif not row.get("reply"):
@@ -1017,6 +1121,7 @@ def bundles(account: str, account_cfg: dict, files, *, now) -> list:
         out.append({"bundle": bid, "from": spec.frm.isoformat() if spec.frm else None, "by": spec.by.isoformat(),
                     "deadline": jst.iso(deadline), "passed": now >= deadline,
                     "posted": len(posted), "left": len(open_rows), "overflow": overflow, "unplaced": unplaced,
+                    "blocked": blocked,
                     "per_day": dict(sorted(per_day.items())),
                     "open_files": sorted(os.path.basename(qf.path) for qf, _row in open_rows),
                     "log": [row for row in data["log"] if row.get("bundle") == bid][-10:]})
@@ -1035,11 +1140,12 @@ def tight_view(account: str, account_cfg: dict, files, *, now) -> list:
             continue
         names = list(view["overflow"])
         members = [qf for qf in files if os.path.basename(qf.path) in view["open_files"]
+                   and os.path.basename(qf.path) not in view["blocked"]
                    and qf.front_matter.get("account") == account and is_autoset(qf.front_matter)
                    and bundle_id(spec_of(qf.front_matter)) == view["bundle"]]
         if members:
             spec = spec_of(members[0].front_matter)
-            deadline = open_window(spec.by, night_of(account_cfg))[1]
+            deadline = deadline_for(spec.by, account_cfg)
             begin = start_of(members[0].front_matter, account_cfg)
             start = max(now, begin) if begin is not None else now
             keys = {key_of(qf.path) for qf in members}
@@ -1074,6 +1180,35 @@ def passed_view(account: str, account_cfg: dict, files, *, now) -> list:
     return out
 
 
+# 承認からこれだけたっても置いていなければ board の stuck に黄（監査 6.2.0 の軽い 5）。
+UNPLACED_AFTER = datetime.timedelta(minutes=30)
+
+
+def unplaced_view(account: str, account_cfg: dict, files, *, now) -> list:
+    """承認から `UNPLACED_AFTER` たっても置いた控えに行が無い原稿（`{"file","since"}`・読むだけ）。
+
+    select が時刻のほかの理由で止めている原稿（控えの `blocked`）と、出し切りを過ぎた原稿は数えない（ほかの知らせ
+    が言う）。口座の回の置き方が例外で落ち続けると、ここに溜まる。"""
+    if account_problem(account_cfg) is not None:
+        return []
+    now = jst.to_jst(now)
+    data = load(account)
+    out = []
+    for qf, _key, _spec in _open_autoset(files, account):
+        fm = qf.front_matter
+        if deadline_passed(fm, account_cfg, now):
+            continue
+        row = (data.get("items") or {}).get(key_of(qf.path))
+        if row is not None and row.get("sha") == fm.get("approved_sha"):
+            continue  # 置いた・置き切れなかった・止められている（どれも行がある）
+        at = jst.parse(fm.get("approved_at")) if isinstance(fm.get("approved_at"), str) else None
+        if at is None or now - at < UNPLACED_AFTER:
+            continue
+        out.append({"file": os.path.basename(qf.path), "since": jst.iso(at)})
+    out.sort(key=lambda r: (r["since"], r["file"]))
+    return out
+
+
 def _names(rows, key="file") -> str:
     names = [row[key] for row in rows]
     return "・".join(names[:3]) + (f" ほか {len(names) - 3} 本" if len(names) > 3 else "")
@@ -1101,6 +1236,16 @@ def stuck_row(account: str, account_cfg: dict, files, *, now) -> dict | None:
                         f"置き直すなら thth autoset {account} --replace"),
                 "better": "1 日の上限（daily_max_posts）か最短の間隔を見直すと、同じ期間に置ける本数が増えます",
                 "level": "yellow", "files": [name for row in tight for name in row["files"]]}
+    unplaced = unplaced_view(account, account_cfg, files, now=now)
+    if unplaced:
+        return {"code": UNPLACED, "since": unplaced[0]["since"],
+                "what": (f"承認から {int(UNPLACED_AFTER.total_seconds() // 60)} 分たっても、オートセットの原稿 "
+                         f"{len(unplaced)} 本の時刻を置いていません（{_names(unplaced)}）。口座の回の置き方が"
+                         "続けて落ちているかもしれません"),
+                "fix": (f"thth autoset {account} --replace で今すぐ置き直す。置けなければ口座の回の行"
+                        "（journalctl -u thth-tick.service）の「オートセットの置き方に失敗しました」を見てください"),
+                "better": "thth approve --confirm で確定すると、その場で置いて日ごとの本数を見せます",
+                "level": "yellow", "files": [row["file"] for row in unplaced]}
     return None
 
 
@@ -1133,6 +1278,9 @@ def schedule_times(account: str, account_cfg: dict, files, *, now) -> dict:
         spec = spec_of(fm)
         base = {"from": spec.frm.isoformat() if spec.frm else None, "by": spec.by.isoformat()}
         row = row_for(data, qf.path, fm.get("approved_sha")) if fm.get("status") == "approved" else None
+        if row is not None and row.get("blocked"):
+            out[qf.path] = dict(base, at=None, kind="blocked", replaced=row.get("replaced", 0))
+            continue
         if row is not None and not row.get("overflow") and isinstance(row.get("placed_at"), str):
             out[qf.path] = dict(base, at=jst.parse(row["placed_at"]), kind="placed", replaced=row.get("replaced", 0))
             continue
@@ -1143,7 +1291,7 @@ def schedule_times(account: str, account_cfg: dict, files, *, now) -> dict:
     anchors = _anchors(files, account)
     for _bid, members in sorted(groups.items()):
         spec = members[0][1]
-        deadline = open_window(spec.by, night_of(account_cfg))[1]
+        deadline = deadline_for(spec.by, account_cfg)
         begin = start_of(members[0][0].front_matter, account_cfg)
         start = max(now, begin) if begin is not None else now
         keys = {key_of(qf.path) for qf, _s, _b in members}
