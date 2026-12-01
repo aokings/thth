@@ -168,3 +168,55 @@ def test_危ない2_承認の画面のカードに出し切り日と置き始め
                                                    publish_at="2027-03-10T09:00:00+09:00")])
     rows = dict(_draw_card_in_node(plain)["rows"])
     assert rows["日時"] == "2027-03-10T09:00:00+09:00" and "置き方" not in rows
+
+
+# ================================================================== 軽い 1・2・3. 置き方（夜の手前・最後の分・0 時を越える夜）
+
+def _roots(n, prefix="w6"):
+    return [autoset.Item(f"{prefix}-{i:02d}.md", f"q/{prefix}-{i:02d}.md") for i in range(1, n + 1)]
+
+
+def test_軽い1_夜の手前で置くと当日ぶんを残りの時間に詰めない():
+    cfg = dict(_cfg(0), daily_max_posts=10)
+    start = datetime.datetime(2026, 9, 9, 20, 30, tzinfo=jst.JST)
+    by = datetime.date(2026, 9, 16)
+    found = autoset.plan(_roots(40), account="kopicha-threads", account_cfg=cfg, start=start,
+                         deadline=autoset.deadline_for(by, cfg))
+    assert not found.overflow
+    today = [at for at in found.times.values() if at.date() == start.date()]
+    # 当日の開いている時間の残りは 1 日の 1 割に満たない。平均 5 本／日なら当日は 1 本まで。
+    assert len(today) <= 1, sorted(today)
+
+
+def test_軽い2_その日の最後の分まで置かず夜の始まりの15分前までにする():
+    cfg = dict(_cfg(0), daily_max_posts=30)
+    items = _roots(60) + [autoset.Item(f"ans-{i:02d}.md", f"q/ans-{i:02d}.md", parent=f"w6-{i:02d}.md")
+                          for i in range(1, 61)]
+    start = datetime.datetime(2026, 9, 10, 0, 0, tzinfo=jst.JST)
+    found = autoset.plan(items, account=ACCOUNT, account_cfg=cfg, start=start,
+                         deadline=autoset.deadline_for(datetime.date(2026, 9, 12), cfg))
+    assert found.times
+    for name, at in found.times.items():
+        night_start = datetime.datetime.combine(at.date(), datetime.time(22, 0), tzinfo=jst.JST)
+        if name.startswith("w6-"):
+            assert at <= night_start - autoset.END_MARGIN, (name, at)
+        else:
+            assert at < night_start, (name, at)
+    # 1 日いっぱいに詰めた日もある（端まで使う日で確かめている）。
+    assert max(at.time() for at in found.times.values()) >= datetime.time(21, 30)
+
+
+def test_軽い3_夜の始まりが0時を越える口座の出し切りは出し切り日の翌日0時():
+    cfg = dict(_cfg(0), quiet_hours=["01:00", "07:00"])
+    by = datetime.date(2026, 9, 12)
+    midnight = datetime.datetime(2026, 9, 13, 0, 0, tzinfo=jst.JST)
+    assert autoset.deadline_for(by, cfg) == midnight
+    fm = {"publish_by": by.isoformat()}
+    assert not autoset.deadline_passed(fm, cfg, midnight - datetime.timedelta(minutes=1))
+    assert autoset.deadline_passed(fm, cfg, midnight + datetime.timedelta(minutes=30))
+    start = datetime.datetime(2026, 9, 12, 7, 0, tzinfo=jst.JST)
+    found = autoset.plan(_roots(12), account=ACCOUNT, account_cfg=cfg, start=start,
+                         deadline=autoset.deadline_for(by, cfg))
+    assert found.times and all(at < midnight for at in found.times.values()), sorted(found.times.values())
+    # ふつうの夜（22:00〜）はこれまでどおり夜の始まり。
+    assert autoset.deadline_for(by, _cfg(0)) == datetime.datetime(2026, 9, 12, 22, 0, tzinfo=jst.JST)

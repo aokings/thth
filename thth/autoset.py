@@ -57,6 +57,8 @@ PROJECT_GAP = datetime.timedelta(minutes=10)
 PROJECT_RETRIES = 8
 # 置いた時刻をこれだけ過ぎても出ていなければ置き直す（§8-2 の 5・推し: 最短の間隔と同じ長さ。0 の口座は 2 時間）。
 LATE_FALLBACK = datetime.timedelta(hours=2)
+# その日の最後に置く時刻を夜の始まりのこれだけ前までにする（監査 6.2.0 の軽い 2）。
+END_MARGIN = datetime.timedelta(minutes=15)
 # 夜の時間の無い口座の夜（`post_jitter.DEFAULT_NIGHT` と同じ・§5-1）。
 DEFAULT_NIGHT = ("22:00", "06:00")
 # 「通る直し方」の日付を探す先（出し切り日から）。
@@ -379,6 +381,7 @@ class _Day:
     weight: float
     segments: list
     hard: int
+    part: float = 1.0            # その日の開いている時間のうち置ける割合（当日の残り・出し切りの日の早じまい）
 
 
 def _days(*, account, start, deadline, night, occupied, day_counts, daily_max, spacing) -> list:
@@ -390,13 +393,18 @@ def _days(*, account, start, deadline, night, occupied, day_counts, daily_max, s
         if ws >= deadline:
             break
         lo = max(ws, _ceil_minute(start))
-        hi = min(we, deadline) - _MINUTE
+        # 夜の始まりの END_MARGIN 前までに置く（秒の揺らし・順番待ちで夜に入らない・監査 6.2.0 の軽い 2）。
+        full_hi = we - END_MARGIN
+        hi = min(full_hi, deadline - _MINUTE)
         if lo <= hi:
             occ = [at for at in occupied if lo - spacing < at < hi + spacing]
             segs = _segments(lo, hi, occ, spacing)
             cap = sum(_capacity(seg, spacing) for seg in segs)
             hard = max(0, min(daily_max - day_counts.get(day, 0), cap))
-            out.append(_Day(day, day_weight(account, day), segs, hard))
+            # 当日の残り（夜の手前で置く・止まった明けの置き直し）は、残りの開いている時間の割合で重みを掛ける
+            # （監査 6.2.0 の軽い 1・設計 §5-6）。
+            part = min(1.0, max(0.0, (hi - lo + _MINUTE) / (full_hi - ws + _MINUTE)))
+            out.append(_Day(day, day_weight(account, day) * part, segs, hard, part))
         day += datetime.timedelta(days=1)
         if day > deadline.date() + datetime.timedelta(days=1):
             break
@@ -412,7 +420,7 @@ def _allocate(n: int, days: list) -> tuple:
     soft_hi = math.ceil(mean * 1.5)
     lower = int(math.floor(mean / 2))
     uppers = [min(day.hard, soft_hi) for day in days]
-    lowers = [min(lower, up) for up in uppers]
+    lowers = [min(int(math.floor(lower * day.part)), up) for day, up in zip(days, uppers)]
     total_w = sum(day.weight for day in days)
     targets = [n * day.weight / total_w for day in days]
     counts = [max(lo, min(up, int(math.floor(t)))) for lo, up, t in zip(lowers, uppers, targets)]
@@ -576,13 +584,20 @@ def _reply_time(item, base, *, account, night, start):
         day = base.date() + datetime.timedelta(days=item.gap)
         ws, we = open_window(day, night)
         ws = max(ws, _ceil_minute(start))
-        span = int((we - ws).total_seconds() // 60) - 1
+        span = int((we - END_MARGIN - ws).total_seconds() // 60)
         if span < 0:
             return None
         return ws + datetime.timedelta(minutes=int(math.floor(u * (span + 1))))
     minutes = REPLY_MIN + int(math.floor(u * (REPLY_MAX - REPLY_MIN + 1)))
     at = base.replace(second=0, microsecond=0) + datetime.timedelta(minutes=minutes)
-    return max(at, _ceil_minute(start))
+    at = max(at, _ceil_minute(start))
+    # 根が夕方の終わりなら、返信も夜の始まりの手前に収める（根の 2 分後より前にはしない・監査 6.2.0 の軽い 2）。
+    for day in (base.date(), base.date() - datetime.timedelta(days=1)):
+        ws, we = open_window(day, night)
+        if ws <= base < we:
+            at = max(min(at, we - REPLY_MIN * _MINUTE), base.replace(second=0, microsecond=0) + REPLY_MIN * _MINUTE)
+            break
+    return at
 
 
 def earliest_by(items, *, account, account_cfg, start, by: datetime.date, occupied=(), day_counts=None,
