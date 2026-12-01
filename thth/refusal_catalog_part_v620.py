@@ -2,6 +2,7 @@
 
 - `per_account_timer_retired`: 口座ごとの timer をやめた（6.1.2 の `thth systemd <口座>` の断り。目録には 6.2.0 で載せた・
   監査 6.1.2 の軽い 4）。文の正本は `thth/cli.py` の `PER_ACCOUNT_TIMER_RETIRED`（1 行の断り）で、ここは 3 つの欄。
+- `wrapper_default_main`: 2 つ目の括りを開く前に、ラッパの既定の main を外す（監査 6.2.0 の軽い 9・`thth/ws_admin.py`）。
 - `collect_dir_gitignored`: 採取の置き場が repo の `.gitignore` で無視されている（`thth/collect.py`・
   `docs/依頼_music-research_返信の置き場_2026-12-01.md`）。
 
@@ -19,6 +20,15 @@ def _entry(why, fix, command, better, kind="refusal"):
 
 
 ENTRIES = {
+    "wrapper_default_main": _entry(
+        "Mac のラッパ（bin/thth-remote）に、名指しが無ければ main を付ける既定が残っています（印 "
+        "WRAPPER_DEFAULT_MAIN_UNTIL）。このまま 2 つ目の括りを開くと、括りを名指ししない打ち方が黙って main に入ります。"
+        "台帳もフォルダも書いていません。",
+        "ラッパの「名指しが無ければ main」の数行と印を外して commit し、VM の app と Mac の ~/.local/bin/thth を"
+        "差し替えてから、同じ thth admin ws add を打ち直してください（レーンは鍵の道か THTH_WS で名指しします）。",
+        "thth admin ws list",
+        "外す前に、各レーンの打ち方が鍵の道か THTH_WS の名指しになっているかを確かめると、外した日に断られるレーンが"
+        "出ません。"),
     "per_account_timer_retired": _entry(
         "口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.1.2 でやめました。毎分の見回り 1 本"
         "（thth tick）が、用のある口座だけをその分に起こします（出る時刻が 10 分刻みに丸まらない・口座を足すたびに"

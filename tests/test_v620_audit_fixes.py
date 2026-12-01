@@ -349,3 +349,43 @@ def test_軽い13_next_jsonのpost_atは置いた時刻の出す目安(isolated_
                                     front_matter=queuefile.parse(path).front_matter) for path in paths)
     post_at, why = core.next_post_plan(ACCOUNT, cfg, now=NOW)
     assert (post_at, why) == (expect, "future")
+
+
+# ================================================================== 軽い 9. ラッパの既定の main が残ったまま 2 つ目の括り
+
+WRAPPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "thth-remote")
+
+
+@pytest.fixture
+def ws_root(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("THTH_ROOT", str(root))
+    monkeypatch.delenv("THTH_WS", raising=False)
+    monkeypatch.delenv("THTH_WS_MAP", raising=False)
+    return root
+
+
+def test_軽い9_ラッパの既定のmainが残っていれば2つ目の括りを開かず前向きに断る(ws_root, monkeypatch, capsys):
+    import json
+    from thth import cli, refusal_catalog, ws_admin
+    # repo の今のラッパ（6.2.0 は既定の main を残している）を見せる。
+    monkeypatch.setenv("THTH_WRAPPER_PATH", WRAPPER)
+    assert ws_admin.wrapper_keeps_default_main()
+    rc = cli.main(["admin", "ws", "add", "garden", "--lead", "gamma", "--json"])
+    got = json.loads(capsys.readouterr().out)
+    assert rc == 2 and got["error"] == "wrapper_default_main", got
+    assert "~/.local/bin/thth" in got["next"]
+    entry = refusal_catalog.get("wrapper_default_main")
+    assert entry and entry["why"] and entry["fix"] and entry["better"]
+    # 何も書いていない（台帳もフォルダも）。
+    assert not (ws_root / "ws" / "garden").exists()
+    assert [r["workspace"] for r in ws_admin.list_rows()] == ["main"]
+    # 印を外した写しなら通る。
+    plain = ws_root / "thth-remote"
+    with open(WRAPPER, encoding="utf-8") as fh:
+        plain.write_text(fh.read().replace(ws_admin.WRAPPER_MARK, "WRAPPER_DEFAULT_MAIN_REMOVED"), encoding="utf-8")
+    monkeypatch.setenv("THTH_WRAPPER_PATH", str(plain))
+    rc = cli.main(["admin", "ws", "add", "garden", "--lead", "gamma", "--json"])
+    capsys.readouterr()
+    assert rc == 0 and (ws_root / "ws" / "garden").is_dir()

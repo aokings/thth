@@ -51,6 +51,16 @@ FIXED_NOW_JST = datetime.datetime(2026, 9, 9, 10, 0, 0, tzinfo=jst.JST)
 
 
 @pytest.fixture(autouse=True)
+def wrapper_without_default_main(monkeypatch, tmp_path_factory):
+    """括りを 2 つ以上作る試験が、repo のラッパの「名指しが無ければ main」の印（監査 6.2.0 の軽い 9）で
+    断られないように、印の無い写しを見せる（subprocess にも環境変数で運ぶ）。印を見る試験は自分で向け直す。"""
+    path = tmp_path_factory.getbasetemp() / "thth-remote-without-default-main"
+    if not path.exists():
+        path.write_text("#!/usr/bin/env bash\n# 試験の写し（既定の main の印なし）\n", encoding="utf-8")
+    monkeypatch.setenv("THTH_WRAPPER_PATH", str(path))
+
+
+@pytest.fixture(autouse=True)
 def local_http_test_transport(monkeypatch):
     """Explicit fake-server allowance; production defaults remain HTTPS-only.
 

@@ -86,6 +86,8 @@ FIX_VIEWS = {
         # 括りの段 4 の準備: 秘密の置き場・2 つの括りに同じ口座の名（timer の入口）。
         "workspace_secret_outside", "account_in_two_workspaces", "account_name_in_other_workspace",
         "project_in_two_workspaces",
+        # 6.2.0（監査 6.2.0 の軽い 9）: 2 つ目の括りを開く前に、ラッパの既定の main を外す。
+        "wrapper_default_main",
     ),
     "remote.NEXT": (
         "not_logged_in", "invalid_key", "key_expired", "remote_config_invalid", "remote_unavailable",
