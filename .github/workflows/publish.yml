@@ -114,11 +114,15 @@ jobs:
       # environment `publish`。
       - name: PyPI へ出す
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # 後ろの段（registry）だけ落ちた回を「失敗した job をやり直す」で出し直せるように、
+          # もう PyPI にある版は飛ばす（v6.1.2 は mcp-publisher の取得が一時的に落ち、やり直せなかった）。
+          skip-existing: true
 
       - name: mcp-publisher を入れる
         run: |
           set -euo pipefail
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
 
       # OIDC。ブラウザも個人アクセストークンも要らない（`id-token: write` の
       # 権限で GitHub がその場の証明を出す）。
