@@ -15,6 +15,7 @@ from . import healthcheck as healthcheck_mod
 from . import incident as incident_mod
 from . import lock as lock_mod
 from . import maintain as maintain_mod
+from . import post_gate as post_gate_mod
 from . import recent_gone as recent_gone_mod
 from . import selfupdate as selfupdate_mod
 from . import sent as sent_mod
@@ -737,6 +738,8 @@ def board_summary(now=None) -> dict:
         soon_cell = unapproved_soon(name, now=now)[name]
         # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・`thth/recent_gone.py`）。読むだけ。
         recent_gone = recent_gone_mod.visible(name, state_dir, now=now, retracted_ids=retracted_ids)
+        # 6.2.0: 出す直前の関門（1 日の上限・連投の柵）で待たせている予約。読むだけ。
+        gate_held = post_gate_mod.visible(state_dir, now=now)
         accounts_out.append({
             "account": name,
             "project": account_cfg.get("project"),
@@ -772,7 +775,12 @@ def board_summary(now=None) -> dict:
             # 無ければ権限の不使用の見張りの知らせ（`permission_watch`・行に `level` が足してある）。
             # どちらも無ければ、出たばかりの投稿が消えた知らせ（`level: yellow`・止まりではない）。
             "stuck": (incident_mod.stuck(name, state_dir) or meta_stuck.get(name)
-                      or recent_gone_mod.stuck_row(name, recent_gone)),
+                      or recent_gone_mod.stuck_row(name, recent_gone)
+                      or post_gate_mod.stuck_row(name, gate_held)),
+            # 6.2.0: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
+            "gate_held": gate_held,
+            # 6.2.0: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。
+            "next_wake": _next_wake(name),
             # 出て 48 時間の内に媒体から消えた自分の投稿（記録から 7 日・取り下げの記録があれば出ない）。
             "recent_gone": recent_gone,
             "inflight_started": (inflight_diagnostic.since
@@ -932,7 +940,35 @@ def board_summary(now=None) -> dict:
             "accounts_dir": accounts_mod.accounts_dir_info(),
             "app": app,
             # 権限の不使用の見張りの全体（`permission_watch`・足すだけ）。
-            "meta_watch": meta_view}
+            "meta_watch": meta_view,
+            # 6.2.0: 最後の毎分の見回り（`thth tick`・`state/_tick/last.json`）。走っていなければ None。
+            "tick": _tick_cell()}
+
+
+def _next_wake(name):
+    """board の `next_wake`: 控えの次の投稿・採取の時刻とわけ。読めなければ None（board を落とさない）。"""
+    try:
+        from . import wakeplan
+        plan = wakeplan.read(name)
+    except Exception:  # noqa: BLE001
+        return None
+    if plan is None:
+        return None
+    return {"post_at": jst.iso(plan["post_at"]) if plan.get("post_at") else None,
+            "post_why": plan.get("post_why"),
+            "collect_at": jst.iso(plan["collect_at"]) if plan.get("collect_at") else None,
+            "looked_at": jst.iso(plan["looked_at"]) if plan.get("looked_at") else None}
+
+
+def _tick_cell():
+    try:
+        from . import tick
+        last = tick.last()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(last, dict):
+        return None
+    return {k: last.get(k) for k in ("at", "started_at", "woke", "repo_failures") if k in last}
 
 
 def _meta_watch(now):

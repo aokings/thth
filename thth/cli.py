@@ -5155,6 +5155,25 @@ def _collected_line(raw) -> str:
     return f"最後に採ったのは: {時間:.0f} 時間前（{at.isoformat()}）"
 
 
+def _tick_lines(cell) -> list:
+    """board の見回りの 1〜2 行。最後の見回りが 3 分より古ければ太字で言う（毎分のはず）。"""
+    if not isinstance(cell, dict) or not cell.get("at"):
+        return []
+    at = jst.parse(cell.get("at"))
+    woke = cell.get("woke") or []
+    line = f"見回り（thth tick）: 最後 {cell['at']}・起こした口座 {len(woke)}"
+    out = []
+    if at is not None and jst.now_jst() - at > datetime.timedelta(minutes=3):
+        out.append(f"**{line}。3 分より前で止まっています。直し方: systemctl status thth-tick.timer で enable か確かめ、"
+                   "journalctl -u thth-tick.service で断りの行を読みます**")
+    else:
+        out.append(line)
+    for repo in cell.get("repo_failures") or []:
+        out.append(f"  **repo の先頭を続けて見られません: {repo}。手元から push した変更は全件の見直し（10 分）まで"
+                   "拾われません。直し方: VM で git -C <repo> ls-remote origin が通るか（鍵・remote の名前）を確かめます**")
+    return out
+
+
 def cmd_board(args) -> int:
     try:
         summary = report_mod.board_summary()
@@ -5219,6 +5238,9 @@ def cmd_board(args) -> int:
         for _line in _worker_version.board_lines(app.get("worker")):
             print(_line)
         for _line in _worker_version.lane_refusal_lines(app.get("lane_key_refusals")):
+            print(_line)
+        # 6.2.0: 最後の毎分の見回り（`thth tick`）。記録が無ければ言わない（見回りを置く前の VM・手元）。
+        for _line in _tick_lines(summary.get("tick")):
             print(_line)
         # **台帳の置き場を 1 行**（設計 v2 §3・v2-2a）。下に並ぶ顔ぶれが
         # どこから来たのかを、並べる前に言う。
@@ -5377,6 +5399,10 @@ def cmd_board(args) -> int:
             # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・記録から 7 日）。
             for gone_item in row.get("recent_gone") or []:
                 print(f"  **{gone_item['message']}**")
+            # 6.2.0: 出す直前の関門で待たせている予約（止まりではない・待てば出る）。
+            for held_item in row.get("gate_held") or []:
+                why = "今日の投稿の上限" if held_item.get("reason") == "daily_limit" else "連投の柵"
+                print(f"  {held_item['file']} は{why}で {held_item.get('next_at')} まで待っています（口座は止めていません）")
             # 安全装置の止め（段 4・§7.4）: 止めた行と戻す命令。
             stop_cell = row.get("guard_stop")
             if stop_cell:
