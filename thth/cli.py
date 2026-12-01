@@ -3024,8 +3024,8 @@ def show_measured(result: dict) -> int:
             age = row.get("age_hours")
             age_text = f"{age:.1f}h" if isinstance(age, (int, float)) else "?"
             # **`marks` は「どの刻みとして採ったか」で、経過時間ではない。**
-            # timer は 10 分刻み・刻みは投稿の秒に固定なので、**常に最大 10 分
-            # 遅れて拾われる。** 判断には `age_hours` の実値を使う。
+            # 6.0 までは timer が 10 分刻みで、刻みは最大 10 分遅れて拾われた（6.2.0 から見回りが
+            # 刻みの分に起こすので 0〜2 分）。古い行もあるので、判断には `age_hours` の実値を使う。
             mark_text = " ⚠同居" if row.get("marks_collapsed") else ""
             metrics = row.get("metrics") or {}
             metrics_text = " ".join(f"{k}={v}" for k, v in metrics.items())

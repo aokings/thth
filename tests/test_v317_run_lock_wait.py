@@ -126,8 +126,9 @@ def test_待ちの持ち時間はserviceの締め切りに作業の余白を残�
     # 待ちを使い切っても、投稿と採取の作業に 2 分の目安を残す。作業そのものは時間で縛っていないので保証ではない
     # （超えたら service が途中で切り、ロックは外れて次の実行で埋まる・監査 5.14.5 の直したほうがよい 1）。
     assert core.RUN_LOCK_WAIT_SECONDS + 120 <= core.RUN_SERVICE_TIMEOUT_SECONDS
-    unit = (Path(__file__).resolve().parents[1] / "systemd" / "thth@.service").read_text(encoding="utf-8")
-    assert f"TimeoutStartSec={core.RUN_SERVICE_TIMEOUT_SECONDS}" in unit
+    # 6.2.0: 口座の回は見回り（thth tick）の子で、子の上限が service の締め切りの代わり。
+    from thth import tick
+    assert tick.CHILD_TIMEOUT_SECONDS == core.RUN_SERVICE_TIMEOUT_SECONDS
 
 
 def test_cmd_runの段はどれも通しの持ち時間の残りだけ待つ():

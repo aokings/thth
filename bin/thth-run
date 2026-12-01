@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# systemd timer から呼ばれる薄いラッパ（発注 §2）。`thth run <account>` を呼ぶだけ。
+# 6.2.0 までの口座ごとの timer（thth@<口座>.service）が呼んだ薄いラッパ。`thth run <account>` を呼ぶだけ。
+# 6.2.0 からは毎分の見回り（thth tick）が `thth run <口座> --why …` を直に起こす。切り替えの間と
+# 戻すとき（docs/段取り_起こし方の切り替え_2026-12-01.md §戻し方）に VM の古い unit が呼ぶので残す。
 # flock・inflight の確認は core 側（thth/lock.py・thth/core.py）に置いてあるので、
 # ここには置かない（§3.7: 入口を増やしてもロックを踏まない経路を作らないため）。
 set -euo pipefail

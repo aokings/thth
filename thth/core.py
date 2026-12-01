@@ -351,6 +351,11 @@ def _account_locks(account_name: str, account_cfg: dict, state_dir: str, wait=0)
 # hatenablog が account_locked で exit 1 になった。段（投稿・反応・ブックマーク・採取）ごとに
 # 150 秒待つと足して service の timeout（300 秒）を越えて途中で切られるので、待つのは
 # `RunWait` の 1 つの締め切りまで（あとの段は残りだけ待つ。残りが 0 なら待たずに見送る）。
+#
+# 6.2.0: 毎分の見回り（`thth tick`）は同じ repo の口座を順に起こすので、見回りの回どうしは
+# ここで待たない（設計 起こし方 L15）。待つのは、人の手の `thth collect`・`thth approve` や、
+# 切り替えの間に残る古い口座ごとの timer と重なったときだけ。150 秒は、見回りの子の上限
+# （`tick.CHILD_TIMEOUT_SECONDS`・300 秒）の内に収まるのでそのまま残す。
 RUN_LOCK_WAIT_SECONDS = 150
 RUN_SERVICE_TIMEOUT_SECONDS = 300
 
@@ -418,7 +423,7 @@ def throw_once(account_name: str, *, production_flag: bool = False,
 
     # **Meta の量の制限で待っている口座では timer は投げない**（Meta 計画 段 2・`thth/meta/usage.py`）。
     # Meta が 80001 などで断ったとき、共通層が `estimated_time_to_regain_access` の分だけの待ちを
-    # `state/<口座>/meta_usage.json` に残す。待ちが明けた次の timer の回で、原稿はそのまま出る
+    # `state/<口座>/meta_usage.json` に残す。待ちが明けた分に見回りが起こす回で（next.json の post_at）、原稿はそのまま出る
     # （断られた原稿は出ていない・承認のまま queue に残る）。runs には書かない（毎回同じ行が積もるだけ）。
     meta_wait = _meta_rate_limit_wait(account_name, account_cfg)
     if meta_wait is not None:
@@ -846,11 +851,12 @@ def _reply_window_for(account_name, account_cfg, now):
 
 def _when_phrase(at) -> str:
     if at is None:
-        return "次の timer で出ます"
+        return "次の回で出ます"
     at = jst.to_jst(at)
+    # 6.2.0: 見回りが控え（next.json）のその分に起こすので「ごろ」でなく「に」。
     if at.time() == datetime.time(0, 0):
-        return f"{at.strftime('%m/%d')} 0 時以降の timer で出ます"
-    return f"{at.strftime('%H:%M')} ごろの timer で出ます"
+        return f"{at.strftime('%m/%d')} 0 時に出ます"
+    return f"{at.strftime('%H:%M')} に出ます"
 
 
 def waiting_phrase(reason, waiting, stats) -> str:
