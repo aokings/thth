@@ -316,3 +316,36 @@ def test_軽い12_nowで置いた時刻の前はfutureだけでなく添え書�
     rc = cli.main(["throw", ACCOUNT, "--now"])
     out = capsys.readouterr().out
     assert rc == 0 and "--now でも出しません" in out, out
+
+
+# ================================================================== 軽い 13. 試験の無かった道
+
+def test_軽い13_出す直前に出し切りを過ぎていたら出さず口座を止めない(acct2, monkeypatch):
+    _write(acct2["queue_dir"], "w6-01.md", by="2026-09-09")
+    files = _files(acct2["queue_dir"])
+    autoset.maintain(ACCOUNT, _cfg(2), files, now=NOW)
+    placed = jst.parse(autoset.load(ACCOUNT)["items"]["docs/sns/queue/w6-01.md"]["placed_at"])
+    run_at = placed + datetime.timedelta(minutes=30)
+    deadline = autoset.deadline_for(datetime.date(2026, 9, 9), _cfg(2))
+    assert run_at < deadline  # select は出し切りの前に選ぶ
+    # 選んでから出すまでの間に出し切りを過ぎた（返信を出していた・公開を待っていた）。
+    monkeypatch.setattr(core, "_deadline_now", lambda now: deadline + datetime.timedelta(minutes=1))
+    result = core.throw_once(ACCOUNT, now=run_at)
+    assert result.error == autoset.DEADLINE_PASSED and result.action == core.NOT_AFTER_ACTION, result
+    assert result.exit_code == 0
+    assert queuefile.parse(os.path.join(acct2["queue_dir"], "w6-01.md")).front_matter["status"] == "approved"
+
+
+def test_軽い13_next_jsonのpost_atは置いた時刻の出す目安(isolated_account_factory):
+    from thth import accounts, post_jitter
+    acct = isolated_account_factory(ACCOUNT, quiet_hours=["22:00", "06:00"], min_interval_hours=2,
+                                    post_jitter_minutes=25, daily_max_posts=8, production=True)
+    paths = [_write(acct["queue_dir"], f"w6-{i:02d}.md", by="2026-09-16") for i in range(1, 4)]
+    cfg = accounts.load_account(ACCOUNT)
+    autoset.maintain(ACCOUNT, cfg, _files(acct["queue_dir"]), now=NOW)
+    rows = autoset.load(ACCOUNT)["items"]
+    expect = min(post_jitter.due_at(path, jst.parse(rows[f"docs/sns/queue/{os.path.basename(path)}"]["placed_at"]),
+                                    account_name=ACCOUNT, account_cfg=cfg,
+                                    front_matter=queuefile.parse(path).front_matter) for path in paths)
+    post_at, why = core.next_post_plan(ACCOUNT, cfg, now=NOW)
+    assert (post_at, why) == (expect, "future")
