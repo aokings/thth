@@ -5286,6 +5286,8 @@ def _map_project_name(value: str) -> str:
 
 
 # 6.1.2: 口座ごとの timer をやめた（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §7-1）。
+# 符丁は目録 `thth/refusal_catalog_part_v620.py` に載せる（6.2.0・監査 6.1.2 の軽い 4）。
+TIMER_REFUSALS = ("per_account_timer_retired",)
 PER_ACCOUNT_TIMER_RETIRED = (
     "per_account_timer_retired: 口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.1.2 でやめました。"
     "なぜ: 毎分の見回り 1 本（thth tick）が、用のある口座だけをその分に起こします（出る時刻が 10 分刻みに丸まらない・"

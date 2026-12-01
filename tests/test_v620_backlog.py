@@ -399,3 +399,62 @@ def test_承認の画面は1段目のrepoの中の相対パスで確定のカー
     if card is not NO_NODE:
         assert card is not None, "確定のカードが出ない（cardFrom が null）"
         assert card["files"][0]["file"] == QREL and card["args"]["files"] == [QREL]
+
+
+# ================================================================== 返信の置き場が .gitignore で無視されている
+
+def test_無視された置き場はpushの失敗を毎回出さず前向きな断りを1回_許せば残りを載せる(tmp_path,
+                                                                    isolated_account_factory):
+    import subprocess
+    from tests.conftest import init_git_pair, make_queue_text, run_git
+    from tests.test_collect import FakeAdapter
+    from thth import collect as collect_mod
+    at = datetime.datetime(2026, 9, 10, 12, 0, tzinfo=jst.JST)
+    pair = init_git_pair(tmp_path, seed_content=make_queue_text({
+        "status": "posted", "post_id": "POST1", "posted_at": "2026-09-10T10:00:00+09:00"}))
+    work = pair["work"]
+    # music-research の形: `/*` で全部を無視し、許した物だけ載せる（data/ が許しに無い）。
+    with open(os.path.join(work, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("/*\n!/.gitignore\n!/docs/\n")
+    run_git(work, ["add", ".gitignore"])
+    run_git(work, ["commit", "-m", "gitignore"])
+    run_git(work, ["push"])
+    account = isolated_account_factory(repo_dir=work, production=True)
+    lines = []
+    rc = collect_mod.run_collect(account["name"], adapter=FakeAdapter(replies_rows=[{"id": "R1", "text": "返信"}]),
+                                 now=at, log=lines.append)
+    said = [line for line in lines if collect_mod.IGNORED_CODE in line]
+    assert rc == 0 and len(said) == 1
+    assert not any("push できませんでした" in line for line in lines)
+    line = said[0]
+    assert "!/data/  /data/*  !/data/sns/" in line                      # 足す行
+    assert "data/sns/replies" in line and "当たった行 .gitignore:1:/*" in line   # なぜ
+    assert "通すには" in line and "もっと良く" in line
+    assert os.path.exists(os.path.join(work, "data", "sns", "replies", "POST1.ndjson"))   # 消していない
+    # 次の回は黙る（毎回出さない）
+    again = []
+    later = at + datetime.timedelta(hours=5)
+    rc = collect_mod.run_collect(account["name"], adapter=FakeAdapter(replies_rows=[{"id": "R2", "text": "次"}]),
+                                 now=later, log=again.append)
+    assert rc == 0 and not any(collect_mod.IGNORED_CODE in line or "push できませんでした" in line for line in again)
+    # 断りの行のとおりに許すと、次の回が残っている分をまとめて載せる
+    with open(os.path.join(work, ".gitignore"), "a", encoding="utf-8") as f:
+        f.write("!/data/\n/data/*\n!/data/sns/\n")
+    run_git(work, ["add", ".gitignore"])
+    run_git(work, ["commit", "-m", "allow data/sns"])
+    run_git(work, ["push"])
+    collect_mod.run_collect(account["name"], adapter=FakeAdapter(), now=later + datetime.timedelta(hours=20),
+                            log=lambda _l: None)
+    in_origin = subprocess.run(["git", "-C", pair["bare"], "ls-tree", "-r", "--name-only", "main"],
+                               capture_output=True, text=True).stdout
+    assert "data/sns/replies/POST1.ndjson" in in_origin, in_origin
+
+
+# ================================================================== 目録（監査 6.1.2 の軽い 4・新しい符丁）
+
+@pytest.mark.parametrize("code", ["per_account_timer_retired", "collect_dir_gitignored"])
+def test_目録に6_2_0で載り3つの欄がそろう(code):
+    from thth import refusal_catalog as rc
+    entry = rc.CATALOG[code]
+    assert entry["since"] == "6.2.0" and not entry["retired"]
+    assert entry["why"] and entry["fix"]["text"] and entry["fix"]["command"] and entry["better"]
