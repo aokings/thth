@@ -41,6 +41,8 @@ COMMON_ALLOWED = {
     "server_ads": "出力から隠す道（広いほうの根）",
     "server_files": "サーバの置き場の外へ出ない検査（括りの根は共通の根の中）",
     "server_passthrough": "レーンの鍵の置き場の検め（validate_context が資格の括りに入って照らす・監査 6.0.1）",
+    "tick": "state/_tick（毎分の見回りは VM に 1 つ・全部の括りの口座を起こす・6.2.0）",
+    "wake": "state/_wake（起こし札・口座の名前は全体で 1 つ・常駐が括りの外から置く・6.2.0）",
     "webhook": "state/_webhook（Meta の Webhook はアプリに 1 つ）",
     "worker_version": "worker の控え（版の印）",
 }

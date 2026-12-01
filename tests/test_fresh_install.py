@@ -317,12 +317,13 @@ def test_auth_stops_loudly_when_app_env_is_missing(tmp_path, cloned_app):
 # 導入文書 §6: timer は生成物を使う
 # --------------------------------------------------------------------------
 
-def test_systemd_unit_is_generated_from_the_ledger(fresh):
-    r = fresh.run("systemd", ACCOUNT)
+def test_systemd_unit_is_the_tick_and_per_account_timer_is_refused(fresh):
+    """6.2.0: 口座ごとの timer はやめ、毎分の見回り 1 本（`thth systemd --tick`）を置く。"""
+    r = fresh.run("systemd", "--tick")
     assert r.returncode == 0, f"rc={r.returncode}\nout={r.stdout}\nerr={r.stderr}"
-    assert f"Unit=thth@{ACCOUNT}.service" in r.stdout, r.stdout
-    assert "OnCalendar=*:" in r.stdout and "/10" in r.stdout, r.stdout
-    assert "Persistent=true" in r.stdout, r.stdout
+    assert "Unit=thth-tick.service" in r.stdout and "OnCalendar=*:*:00" in r.stdout, r.stdout
+    refused = fresh.run("systemd", ACCOUNT)
+    assert refused.returncode == 2 and "thth systemd --tick" in refused.stderr
 
 
 # --------------------------------------------------------------------------

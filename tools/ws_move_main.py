@@ -53,7 +53,9 @@ TOP_WS = frozenset({
     "waba", "waba_state", "repos", "origins", "secrets", "logs",
 })
 # state/ の中で共通の根に残す物。ほかの名（口座ごとの state/<口座>/・_plaza・_leave・_reports など）は括りへ。
-STATE_COMMON = frozenset({"_admin", "_webhook", "_meta", "_media", "_app.lock", "worker.json", "approval-worker.json"})
+# 6.2.0: 毎分の見回りの控え（_tick）と起こし札（_wake・_wake_bad）も共通の根（括りをまたぐ）。
+STATE_COMMON = frozenset({"_admin", "_webhook", "_meta", "_media", "_app.lock", "worker.json", "approval-worker.json",
+                          "_tick", "_wake", "_wake_bad"})
 STATE_WS_UNDERSCORE = frozenset({"_plaza", "_plaza_reads", "_map", "_invites", "_leave", "_auth", "_repos", "_reports"})
 # private/ の中で括りへ移す物（レーンの鍵の表は括りごと・thth/lane_keys.py）。
 PRIVATE_WS = frozenset({"lane-keys.json"})

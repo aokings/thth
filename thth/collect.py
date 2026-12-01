@@ -1225,7 +1225,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
         touched.append(account_path)
 
     return {"touched": sorted(set(touched)), "posts": posts_seen, "errors": errors,
-            "inbox": inbox_state, "next_at": next_mark_at[0],
+            "inbox": inbox_state, "next_at": jst.iso(next_mark_at[0]) if next_mark_at[0] else None,
             "follow": {k: follow[k] for k in ("requested", "fetched", "new_replies", "failed")}}
 
 
@@ -1714,7 +1714,7 @@ def _record_collect_run(account_name: str, *, rc: int, trigger, now, info: dict)
 def _note(info: dict, result: dict) -> None:
     """`collect_once()` の結果のうち、runs に残す要点だけを写す（本文は写さない）。"""
     info["posts"] = result.get("posts")
-    info["next_at"] = result.get("next_at")
+    info["next_at"] = jst.parse(result["next_at"]) if isinstance(result.get("next_at"), str) else None
     info["touched"] = len(result.get("touched") or [])
     info["errors"] = list(result.get("errors") or [])
 
