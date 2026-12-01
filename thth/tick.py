@@ -16,7 +16,10 @@
    （10 分ごと。分は口座名の hash で散らす・`systemd_gen.offset_minutes`）。`scheduled: false` の口座は出さない。
 6. 子で走らせる。同じ repo の口座は 1 つずつ順に（ロック待ちをさせない）。違う repo は並べてよい（同時は 4 つまで）。
    子 1 つの上限は 300 秒（今の service の時間切れと同じ）。
-7. 子が居る間は 1 秒ごとに 4〜6 を見直す。始まって 10 分たったら新しい子を起こすのをやめ、居る子を待って終わる。
+7. 子が居る間は 1 秒ごとに 4〜6 を見直す（台帳と repo の先頭は 1 分ごと・6.2.0）。走っている口座に来た札は捨てず、
+   その子が終わったら起こし直す。始まって 10 分たったら新しい子を起こすのをやめ、居る子を待って終わる。起こせずに
+   残った札は置き直す（次の分の見回りが拾う）。
+8. 起こした回が控えを書き直さなかった口座は、10 分の間は札だけで起こす（`state/_tick/woke.json`・毎分起こさない）。
 
 **出す判断は口座の回がロックの中で今までどおりする**（`core.throw_once`・同じロック・inflight・承認の照合）。
 見回りは「いつ起こすか」だけを決める。古い timer と同時に動いても、同じロックと inflight を通る（§6-4）。
@@ -33,6 +36,9 @@ import time
 
 from . import accounts, jst, wake, wakeplan
 
+# 札から来たわけ（`decide`）。走っている口座に来たら捨てずに、その子のあとで起こす。
+CARD_WHYS = frozenset({"wake", "webhook"})
+
 APP_CHECK_EVERY = datetime.timedelta(minutes=10)
 REPO_CHECK_EVERY = datetime.timedelta(minutes=2)
 REPO_FAILS_STUCK = 3
@@ -47,6 +53,11 @@ SWEEP_MINUTES = 10
 SWEEP_LATE = datetime.timedelta(minutes=15)
 # 散らした分に当たっても、これより近ければ見直さない（同じ 10 分の中で 2 度しない）。
 SWEEP_MIN_GAP = datetime.timedelta(minutes=5)
+# 起こした回が控えを書き直さなかった口座（書けない・落ちた・時間切れ）は、これだけ空くまで時刻のわけで起こし直さない
+# （6.2.0・監査 6.1.2 の軽い 9。毎分起こし続けない）。札（新しい合図）は待たせない。口座ごとの timer のころの間と同じ。
+UNWRITTEN_BACKOFF = datetime.timedelta(minutes=10)
+# 見回りが長引いたとき、台帳と repo の先頭を見直す間（6.2.0・監査 6.1.2 の軽い 8）。repo は `REPO_CHECK_EVERY` で間引く。
+REFRESH_SECONDS = 60
 
 
 def home() -> str:
@@ -94,11 +105,21 @@ def sweep_due(name: str, looked_at, now) -> bool:
     return gap >= SWEEP_MIN_GAP and now.minute % SWEEP_MINUTES == sweep_offset(name)
 
 
-def decide(name: str, *, scheduled: bool, plan, wakes, remote_head, now) -> frozenset:
+def backing_off(plan, woke_at, now) -> bool:
+    """前に起こした回が控えを書き直さなかったので、時刻のわけで起こすのを待つ間か（6.2.0・監査 6.1.2 の軽い 9）。"""
+    if woke_at is None or now - woke_at >= UNWRITTEN_BACKOFF:
+        return False
+    written = plan.get("written_at") if plan else None
+    return written is None or written < woke_at
+
+
+def decide(name: str, *, scheduled: bool, plan, wakes, remote_head, now, woke_at=None) -> frozenset:
     """1 口座を起こすわけ（空なら起こさない）。
 
     `plan` は控え（`wakeplan.read` の値・None は無い／読めない）、`wakes` は札のわけ、`remote_head` は repo の先頭
     （見ていなければ None）。比べるのは**この分の終わりまで**（09:37:20 の目安は 09:37 の見回りで起こす。10 分に丸めない）。
+    `woke_at` は見回りが最後にこの口座を起こした時刻（`state/_tick/woke.json`）。その回が控えを書き直さなかったなら、
+    `UNWRITTEN_BACKOFF` の間は札だけで起こす（控えが書けない口座を毎分起こし続けない）。
     """
     whys = set()
     end = now.replace(second=59, microsecond=999999)
@@ -106,6 +127,8 @@ def decide(name: str, *, scheduled: bool, plan, wakes, remote_head, now) -> froz
         whys.add("wake")
         if wake.WEBHOOK in wakes:
             whys.add("webhook")
+    if backing_off(plan, woke_at, now):
+        return frozenset(whys)
     if plan is None:
         whys.add("sweep")
         return frozenset(whys)
@@ -240,22 +263,42 @@ def app_check(now, *, log) -> None:
 class Runner:
     """子の口座の回を、同じ repo は 1 つずつ・同時は `MAX_CHILDREN` まで走らせる。"""
 
-    def __init__(self, *, spawn=_spawn, clock=time.monotonic, max_children=MAX_CHILDREN):
+    def __init__(self, *, spawn=_spawn, clock=time.monotonic, max_children=MAX_CHILDREN, now_fn=jst.now_jst):
         self.spawn = spawn
         self.clock = clock
+        self.now_fn = now_fn
         self.max_children = max_children
         self.running = {}     # name → (process, entry, started)
         self.queue = []       # (entry, whys)
-        self.started = {}     # この見回りで起こした口座 → 起こした時刻（`may_offer_again`）
+        self.pending = {}     # 走っている口座に来た札 → (entry, whys)。その子が終わったら並べる（監査 6.1.2 の軽い 7）
+        self.started = {}     # この見回りで起こした口座 → 起こした時刻（`may_offer_again`・`woke.json`）
 
     def busy_repos(self) -> set:
         return {entry["repo"] or entry["name"] for _p, entry, _s in self.running.values()}
 
     def offer(self, entry, whys) -> None:
         name = entry["name"]
-        if name in self.running or any(e["name"] == name for e, _w in self.queue):
+        if name in self.running:
+            # 走っている口座への札は捨てない（6.2.0・監査 6.1.2 の軽い 7）: その子が札より前に台帳を読み終えていると、
+            # Webhook の行は全件の見直しまで最長 10 分待つ。子が終わったら札のわけでもう一度起こす。
+            if whys & CARD_WHYS:
+                before = self.pending.get(name)
+                self.pending[name] = (entry, frozenset(whys | (before[1] if before else frozenset())))
             return
+        for i, (queued, queued_whys) in enumerate(self.queue):
+            if queued["name"] == name:
+                self.queue[i] = (queued, frozenset(queued_whys | whys))
+                return
         self.queue.append((entry, whys))
+
+    def leftover(self) -> dict:
+        """起こせずに残った札のわけ `{口座: わけ}`（並び・走っている口座の札）。見回りの終わりに札を置き直す。"""
+        out = {}
+        for entry, whys in [*self.queue, *self.pending.values()]:
+            card = whys & CARD_WHYS
+            if card:
+                out[entry["name"]] = out.get(entry["name"], frozenset()) | card
+        return out
 
     def step(self, *, may_spawn=True) -> list:
         """終わった子を拾い、空いた所へ並びを出す。起こした `(name, whys)` を返す。"""
@@ -270,6 +313,11 @@ class Runner:
                     proc.kill()
                 print(f"tick_child_timeout: {name}", file=sys.stderr)
                 del self.running[name]
+            else:
+                continue
+            if name in self.pending:
+                entry, whys = self.pending.pop(name)
+                self.offer(entry, whys)
         launched = []
         if not may_spawn:
             return launched
@@ -279,16 +327,41 @@ class Runner:
             if len(self.running) >= self.max_children or key in self.busy_repos():
                 rest.append((entry, whys))
                 continue
+            # 起こした時刻は子を起こす前に取る（子が書く控えの `written_at` より必ず前・`backing_off`）。
+            self.started[entry["name"]] = self.now_fn()
             self.running[entry["name"]] = (self.spawn(entry, whys), entry, self.clock())
-            self.started[entry["name"]] = jst.now_jst()
             launched.append((entry["name"], whys))
         self.queue = rest
         return launched
 
 
-def plan_round(rows, *, now, wakes, heads) -> list:
+def read_woke() -> dict:
+    """見回りが最後に口座を起こした時刻 `{口座: datetime}`（`state/_tick/woke.json`・読めなければ空）。"""
+    out = {}
+    for name, raw in _read_json("woke.json", {}).items():
+        at = jst.parse(raw) if isinstance(raw, str) else None
+        if at is not None:
+            out[name] = at
+    return out
+
+
+def note_woke(woke: dict, names, at) -> None:
+    """起こした口座の時刻を控える（書けなくても見回りは続ける・控えが書けない口座を毎分起こさない柵が緩むだけ）。"""
+    if not names:
+        return
+    for name in names:
+        woke[name] = at
+    keep = at - UNWRITTEN_BACKOFF * 6
+    try:
+        _write_json("woke.json", {name: jst.iso(t) for name, t in sorted(woke.items()) if t >= keep})
+    except OSError:
+        pass
+
+
+def plan_round(rows, *, now, wakes, heads, woke=None) -> list:
     """`[(entry, whys, plan)]`（起こす口座だけ）。"""
     out = []
+    woke = woke or {}
     for entry in rows:
         try:
             plan = read_plan(entry)
@@ -296,18 +369,19 @@ def plan_round(rows, *, now, wakes, heads) -> list:
             plan = None
         whys = decide(entry["name"], scheduled=entry["scheduled"], plan=plan,
                       wakes=wakes.get(entry["name"]) or set(),
-                      remote_head=heads.get(entry["repo"]) if entry["repo"] else None, now=now)
+                      remote_head=heads.get(entry["repo"]) if entry["repo"] else None, now=now,
+                      woke_at=woke.get(entry["name"]))
         if whys:
             out.append((entry, whys, plan))
     return out
 
 
-def may_offer_again(name, plan, wakes, started_at) -> bool:
-    """この見回りで一度起こした口座をもう一度起こしてよいか: 新しい札が来た・その回が控えを書き直した。
+def may_offer_again(name, plan, wakes, started_at, *, moved=False) -> bool:
+    """この見回りで一度起こした口座をもう一度起こしてよいか: 新しい札が来た・repo の先頭が動いた・その回が控えを書き直した。
 
     控えを書けなかった回（`written_at` が古い）は、同じ見回りの中では起こし直さない（毎秒起こし続けない）。
     """
-    if wakes.get(name):
+    if wakes.get(name) or moved:
         return True
     if started_at is None:
         return True
@@ -331,19 +405,24 @@ def run(*, dry_run=False, log=print, runner=None, clock=time.monotonic, sleep=ti
         rows = entries()
         heads = check_repos([e["repo"] for e in rows], now=now, persist=not dry_run)
         wakes = wake.peek() if dry_run else wake.take()
-        planned = plan_round(rows, now=now, wakes=wakes, heads=heads)
+        woke_at = read_woke()
+        planned = plan_round(rows, now=now, wakes=wakes, heads=heads, woke=woke_at)
         if dry_run:
             out = [{"account": e["name"], "workspace": e["ws"], "why": sorted(w)} for e, w, _p in planned]
             print(json.dumps({"at": jst.iso(now), "wake": out}, ensure_ascii=False, indent=1))
             return 0
-        runner = runner or Runner(clock=clock)
+        runner = runner or Runner(clock=clock, now_fn=now_fn)
         began = clock()
+        refreshed = began
         woke = 0
         for entry, whys, _plan in planned:
             runner.offer(entry, whys)
         while True:
             may_spawn = clock() - began < SPAWN_LIMIT_SECONDS
-            woke += len(runner.step(may_spawn=may_spawn))
+            launched = runner.step(may_spawn=may_spawn)
+            woke += len(launched)
+            for name, _w in launched:
+                note_woke(woke_at, [name], runner.started.get(name) or now_fn())
             if not runner.running and (not runner.queue or not may_spawn):
                 break
             sleep(LOOP_SECONDS)
@@ -351,10 +430,20 @@ def run(*, dry_run=False, log=print, runner=None, clock=time.monotonic, sleep=ti
                 # 子が居る間も、札と控えの時刻を見直す（長い公開の間に別の口座の時刻が来ても待たせない）。
                 now = now_fn()
                 fresh = wake.take()
-                for entry, whys, plan in plan_round(rows, now=now, wakes=fresh, heads={}):
-                    if not may_offer_again(entry["name"], plan, fresh, runner.started.get(entry["name"])):
+                heads = {}
+                if clock() - refreshed >= REFRESH_SECONDS:
+                    # 6.2.0（監査 6.1.2 の軽い 8）: 長引いた見回りでも、台帳（足した・止めた口座）と repo の先頭を見直す。
+                    refreshed = clock()
+                    rows = entries()
+                    heads = check_repos([e["repo"] for e in rows], now=now)
+                for entry, whys, plan in plan_round(rows, now=now, wakes=fresh, heads=heads, woke=woke_at):
+                    if not may_offer_again(entry["name"], plan, fresh, runner.started.get(entry["name"]),
+                                           moved=bool(entry["repo"] and heads.get(entry["repo"]))):
                         continue
                     runner.offer(entry, whys)
+        # 起こせずに残った札は置き直す（見回りが 10 分で切り上げた・走っている口座に来た札。次の分の見回りが拾う）。
+        for name, card in runner.leftover().items():
+            wake.put(name, wake.WEBHOOK if wake.WEBHOOK in card else wake.MANUAL)
         try:
             _write_json("last.json", {"at": jst.iso(now_fn()), "started_at": jst.iso(started_at), "woke": woke,
                                       "repo_failures": repo_failures()})

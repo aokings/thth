@@ -6,7 +6,7 @@
 （`limits_policy`）のうち、**投稿の 1 日の上限（`post.daily`）と連投の柵（`post.burst`）**を見ていなかった。
 
 **当たっても口座は止めない。** 持ち主が承認した予約なので、機械が歩幅を合わせる: その原稿だけを queue に
-残して待たせる（`approved` のまま・指紋も変えない）。上限なら翌日 0 時、連投なら窓が空く時刻を
+残して待たせる（`approved` のまま・指紋も変えない）。上限なら翌日 0 時（夜の口座は夜明け・6.2.0）、連投なら窓が空く時刻を
 `state/<口座>/next.json` の `post_at` に書き、見回りがその分に起こす。`thth send` の道の `post.burst`
 （当たれば口座を止める）とは扱いが違う——ここは予約の道の歩幅で、急な連投の暴走の止めではない。
 
@@ -42,8 +42,11 @@ CODE = "post_gate_daily_limit"
 KEEP_DAYS = 2
 
 
-def check(account: str, cfg: dict, *, now) -> dict | None:
+def check(account: str, cfg: dict, *, now, urgent: bool = False) -> dict | None:
     """出してよければ None。待たせるなら `{"reason", "next_at", "rule", "used", "count"}`。
+
+    1 日の上限の `next_at` は、実際に出られる時刻（6.2.0・監査 6.1.2 の軽い 6）: 翌日 0 時が口座の夜
+    （`quiet_hours`）の中なら夜明け。緊急の札（`urgent`）の原稿は夜を越えるので 0 時のまま。
 
     数え方は `guard.check` と同じ材料（`state/<口座>/sent/`）・同じ行（台帳の数・慣らしの半分を当てた写し）。
     表が作れない（媒体の台帳が検査を通らない）ときは通す（今までの予約の道と同じ・`guard` の
@@ -86,9 +89,24 @@ def check(account: str, cfg: dict, *, now) -> dict | None:
         nxt = jst.parse(result.get("next_at")) if isinstance(result.get("next_at"), str) else None
         next_at = nxt or datetime.datetime.combine(now.date() + datetime.timedelta(days=1),
                                                    datetime.time(0, 0), tzinfo=jst.JST)
+        next_at = _after_quiet(next_at, cfg, urgent=urgent)
         reason = DAILY
     return {"reason": reason, "next_at": next_at, "rule": rule_id,
             "used": result.get("used"), "count": result.get("count")}
+
+
+def _after_quiet(at, cfg: dict, *, urgent: bool):
+    """`at` が口座の夜の中なら夜明け（選ぶ側 `select` と同じ計算）。緊急の札は夜を越える。"""
+    from . import select as select_mod
+    quiet = cfg.get("quiet_hours")
+    if urgent or not quiet:
+        return at
+    try:
+        if select_mod.in_quiet_hours(at, quiet):
+            return select_mod.quiet_end(at, quiet)
+    except (TypeError, ValueError, IndexError):
+        return at
+    return at
 
 
 def message(name: str, found: dict) -> str:
@@ -97,7 +115,7 @@ def message(name: str, found: dict) -> str:
     if found["reason"] == DAILY:
         return (f"{name} は今日の投稿の上限（daily_max_posts {found.get('count')} 本）に達したので、{at} まで待たせます"
                 "（口座は止めません・原稿は承認のまま queue に残ります）。なぜ: 予約の投稿にも 1 日の上限を掛けます。"
-                "通すには: 待てば翌日 0 時に出ます。今日のうちに出すなら thth account set <口座> daily_max_posts <本数> --by <名前>"
+                f"通すには: 待てば {at} に出ます。今日のうちに出すなら thth account set <口座> daily_max_posts <本数> --by <名前>"
                 " で上限を上げてください。もっと良く: 1 日の予約の本数を上限の内に組むと、翌日へ回りません")
     return (f"{name} は連投の柵（{found.get('count')} 本／窓）に当たったので、{at} まで待たせます"
             "（口座は止めません・原稿は承認のまま queue に残ります）。なぜ: 予約が同じ数分に重なりました。"
@@ -171,6 +189,12 @@ def visible(state_dir: str, *, now) -> list:
     return out
 
 
+def _hhmm(raw) -> str:
+    """`2026-09-10 07:00` の形（読めなければ「翌日」）。"""
+    at = jst.parse(raw) if isinstance(raw, str) else None
+    return at.strftime("%Y-%m-%d %H:%M") if at is not None else "翌日"
+
+
 def stuck_row(account: str, items: list) -> dict | None:
     """上限で翌日へ回った原稿があるときの `stuck`（`level: yellow`・止まりではない）。連投の待ちは出さない（数分で明ける）。"""
     daily = [item for item in items if item.get("reason") == DAILY]
@@ -178,7 +202,8 @@ def stuck_row(account: str, items: list) -> dict | None:
         return None
     names = "・".join(item["file"] for item in daily[:3]) + (f" ほか {len(daily) - 3} 本" if len(daily) > 3 else "")
     return {"code": CODE, "since": daily[0]["since"],
-            "what": f"今日の投稿の上限に達したので、予約 {len(daily)} 本を翌日 0 時へ回しました（{names}）",
-            "fix": f"待てば翌日に出ます。今日のうちに出すなら thth account set {account} daily_max_posts <本数> --by <名前>",
+            "what": f"今日の投稿の上限に達したので、予約 {len(daily)} 本を {_hhmm(daily[0].get('next_at'))} へ回しました"
+                    f"（{names}）",
+            "fix": f"待てば {_hhmm(daily[0].get('next_at'))} に出ます。今日のうちに出すなら thth account set {account} daily_max_posts <本数> --by <名前>",
             "better": "1 日の予約の本数を上限の内に組むと、翌日へ回りません",
             "level": "yellow"}

@@ -4,7 +4,7 @@
 
 ```
 {"v": 1, "looked_at": "…", "repo_head": "<sha>",
- "post_at": "…秒つき" | null, "post_why": "future|quiet_hours|min_interval|rate_limited|reply_window|daily_limit|burst|due|retry|none",
+ "post_at": "…秒つき" | null, "post_why": "future|quiet_hours|min_interval|rate_limited|reply_window|daily_limit|burst|stride|due|retry|none",
  "collect_at": "…" | null, "written_at": "…"}
 ```
 

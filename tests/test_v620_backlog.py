@@ -1,0 +1,305 @@
+"""6.2.0 の積み残し（監査 6.1.2 の「出したあとでよい」5・6・7・8・9・12、軽い 1・4、監査 6.1.1 の軽い 2、
+返信の置き場が `.gitignore` で無視されているときの前向きな断り）の柵。
+
+正本: `docs/監査_6.1.2_2026-12-01.md`・`docs/監査_6.1.1_2026-12-01.md`・
+`docs/依頼_music-research_返信の置き場_2026-12-01.md`・`docs/原則_前向きな断り.md`。
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+
+import pytest
+
+from tests.conftest import FIXED_NOW_JST, commit_and_push_path, write_queue_file
+from thth import accounts, approval, core, jst, post_gate, queuefile, tick, wake
+from thth.adapters import base
+
+NOW = FIXED_NOW_JST  # 2026-09-09 10:00 JST
+
+
+class _Media:
+    """偽の媒体。出した順に (本文, 返信先) を控える。"""
+
+    def __init__(self, at=NOW):
+        self.calls = []
+        self.at = at
+
+    def publish(self, post, *, dry_run=False, on_container_created=None, before_publish=None, **_kwargs):
+        if on_container_created:
+            on_container_created(f"container-{len(self.calls) + 1}")
+        self.calls.append((post.text, post.reply_to))
+        return base.PublishResult(post_id=f"9{len(self.calls):06d}", url=None, ts=jst.iso(self.at))
+
+    def fetch_post(self, post_id):
+        return {"author_key": "0123456789abcdef"}
+
+
+def _place(account, name, *, minutes_ago=5, **fm):
+    at = NOW - datetime.timedelta(minutes=minutes_ago)
+    front = {"account": account["name"], "publish_at": jst.iso(at), "status": "approved", **fm}
+    return write_queue_file(account["queue_dir"], name, body=f"## threads\n\n{name} の本文です。\n",
+                            fm_overrides=front)
+
+
+def _status(path):
+    return queuefile.parse(path).front_matter.get("status")
+
+
+def _throw(account, media, at):
+    media.at = at
+    lines = []
+    result = core.throw_once(account["name"], production_flag=True, adapter_factory=lambda *_: media,
+                             now=at, log=lines.append)
+    return result, lines
+
+
+# ================================================================== 5. 束が関門で待つ間も投稿と返信を止めない
+
+SEGMENTS = ["束の 1 段目です。", "束の 2 段目です。"]
+
+
+def _place_bundle(account, name="thread.md", *, minutes_ago=3):
+    publish_at = jst.iso(NOW - datetime.timedelta(minutes=minutes_ago))
+    until = jst.iso(NOW + datetime.timedelta(hours=1))
+    sha = approval.compute_bundle_sha(segments=SEGMENTS, account=account["name"], topic=None,
+                                      publish_at=publish_at, continue_until=until)
+    body = "\n\n".join(seg if i == 0 else f"<!-- thth: {i + 1}/{len(SEGMENTS)} -->\n\n{seg}"
+                       for i, seg in enumerate(SEGMENTS))
+    posts = "".join(f"  - index: {i + 1}\n" for i in range(len(SEGMENTS)))
+    text = (f"---\nthth: 2\naccount: {account['name']}\npublish_at: {publish_at}\ncontinue_until: {until}\n"
+            f"status: approved\napproved_sha: {sha}\napproved_by: テスト\nposts:\n{posts}---\n"
+            f"# 経緯\n\nメモ。\n\n## threads\n\n{body}\n")
+    path = os.path.join(account["queue_dir"], name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    commit_and_push_path(path, message=f"test: {name}")
+    return path
+
+
+def _gate_always(monkeypatch, *, reason=post_gate.BURST, minutes=7):
+    found = {"reason": reason, "next_at": NOW + datetime.timedelta(minutes=minutes), "rule": "post.burst",
+             "used": 3, "count": 3}
+    monkeypatch.setattr(post_gate, "check", lambda *_a, **_k: dict(found))
+    return found
+
+
+def test_05_束が関門で待つ間も返信はふつうの道で出る(isolated_account_factory, monkeypatch):
+    account = isolated_account_factory(production=True, min_interval_hours=0, quiet_hours=None)
+    _place_bundle(account)
+    reply = _place(account, "r.md", reply_to="17990", minutes_ago=4)
+    _gate_always(monkeypatch)
+    media = _Media()
+    result, lines = _throw(account, media, NOW)
+    # 束の根は関門で待つ（出ない）。返信は出る（束の待ちで口座の返信を止めない）。
+    assert all(text not in SEGMENTS for text, _to in media.calls)
+    assert _status(reply) == "posted"
+    assert any("待たせます" in line for line in lines)
+    assert result.exit_code == 0
+
+
+def test_05_束の候補にも関門の明ける時刻を重ねる(isolated_account_factory, monkeypatch):
+    account = isolated_account_factory(production=True, min_interval_hours=0, quiet_hours=None)
+    _place_bundle(account)
+    found = _gate_always(monkeypatch)
+    cfg = accounts.load_account(account["name"])
+    at, why = core.next_post_plan(account["name"], cfg, now=NOW)
+    assert (at, why) == (found["next_at"], post_gate.BURST)
+
+
+# ================================================================== 6. 1 日の上限の待ちは夜を越えた時刻を言う
+
+def test_06_上限の待ちは夜のある口座では夜明けを言い_0時を過ぎても控えが消えない(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=0, daily_max_posts=1,
+                                       quiet_hours=["22:00", "07:00"])
+    first = _place(account, "a.md", minutes_ago=20)
+    second = _place(account, "b.md", minutes_ago=10)
+    media = _Media()
+    _throw(account, media, NOW)
+    assert _status(first) == "posted"
+    result, lines = _throw(account, media, NOW + datetime.timedelta(minutes=1))
+    assert result.action == core.GATE_ACTION and _status(second) == "approved"
+    dawn = datetime.datetime(2026, 9, 10, 7, 0, tzinfo=jst.JST)
+    assert result.next_at == jst.iso(dawn)
+    line = next(line for line in lines if "待たせます" in line)
+    assert "翌日 0 時に出ます" not in line and jst.iso(dawn) in line
+    cfg = accounts.load_account(account["name"])
+    assert core.next_post_plan(account["name"], cfg, now=NOW + datetime.timedelta(minutes=2)) \
+        == (dawn, post_gate.DAILY)
+    state = accounts.state_dir_for(account["name"])
+    # 0 時を過ぎても、夜明けまでは board の gate_held に残る（出ていないのに消えない）。
+    after_midnight = datetime.datetime(2026, 9, 10, 0, 30, tzinfo=jst.JST)
+    assert [row["file"] for row in post_gate.visible(state, now=after_midnight)] == ["b.md"]
+    stuck = post_gate.stuck_row(account["name"], post_gate.visible(state, now=NOW))
+    assert "翌日 0 時" not in stuck["what"] and "07:00" in stuck["what"]
+
+
+def test_06_夜の無い口座は今までどおり翌日0時(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=0, daily_max_posts=1, quiet_hours=None)
+    _place(account, "a.md", minutes_ago=20)
+    _place(account, "b.md", minutes_ago=10)
+    media = _Media()
+    _throw(account, media, NOW)
+    result, _ = _throw(account, media, NOW + datetime.timedelta(minutes=1))
+    assert result.next_at == jst.iso(datetime.datetime(2026, 9, 10, 0, 0, tzinfo=jst.JST))
+
+
+# ================================================================== 7・8・9. 見回り
+
+class _Proc:
+    """`polls` 回だけ居続ける偽の子。"""
+
+    def __init__(self, polls=1):
+        self.left = polls
+
+    def poll(self):
+        if self.left <= 0:
+            return 0
+        self.left -= 1
+        return None
+
+
+class _Clock:
+    def __init__(self, step=1.0):
+        self.t = 0.0
+        self.step = step
+
+    def __call__(self):
+        return self.t
+
+
+def _quiet_tick(monkeypatch):
+    monkeypatch.setattr(tick, "app_check", lambda *_a, **_k: None)
+    monkeypatch.setattr(tick, "remote_head", lambda _repo: None)
+
+
+def test_07_走っている口座に来た札は捨てず_子が終わったら起こし直す(isolated_account, monkeypatch):
+    _quiet_tick(monkeypatch)
+    name = isolated_account["name"]
+    started = []
+
+    def spawn(entry, whys):
+        started.append(sorted(whys))
+        return _Proc(polls=3 if len(started) == 1 else 0)
+    clock = _Clock()
+
+    def sleep(_s):
+        clock.t += 1
+        if clock.t == 1:
+            wake.put(name, wake.WEBHOOK)     # 1 回目の子が走っている間に Webhook の札が来る
+    runner = tick.Runner(spawn=spawn, clock=clock)
+    assert tick.run(runner=runner, clock=clock, sleep=sleep) == 0
+    assert len(started) == 2 and "webhook" in started[1]
+    assert os.listdir(wake.home()) == []
+
+
+def test_07_見回りが切り上げても札は置き直す(isolated_account, monkeypatch):
+    _quiet_tick(monkeypatch)
+    monkeypatch.setattr(tick, "SPAWN_LIMIT_SECONDS", 5)
+    name = isolated_account["name"]
+    clock = _Clock()
+
+    def sleep(_s):
+        clock.t += 1
+        if clock.t == 1:
+            wake.put(name, wake.WEBHOOK)
+    runner = tick.Runner(spawn=lambda entry, whys: _Proc(polls=8), clock=clock)
+    tick.run(runner=runner, clock=clock, sleep=sleep)
+    # 子が終わったのは起こす期限（10 分）のあと。札は次の分の見回りへ残る。
+    assert wake.peek() == {name: {wake.WEBHOOK}}
+
+
+def test_08_長引いた見回りでも台帳とrepoの先頭を見直す(isolated_account_factory, monkeypatch):
+    _quiet_tick(monkeypatch)
+    first = isolated_account_factory()
+    checks = []
+    real_check = tick.check_repos
+    monkeypatch.setattr(tick, "check_repos", lambda repos, **kw: checks.append(1) or real_check(repos, **kw))
+    started = []
+
+    def spawn(entry, whys):
+        started.append(entry["name"])
+        return _Proc(polls=6 if entry["name"] == first["name"] else 0)
+    clock = _Clock()
+
+    def sleep(_s):
+        clock.t += 30
+        if clock.t == 30:
+            isolated_account_factory("added-threads")   # 見回りの途中で口座を足す
+    runner = tick.Runner(spawn=spawn, clock=clock)
+    tick.run(runner=runner, clock=clock, sleep=sleep)
+    assert started[0] == first["name"] and "added-threads" in started
+    assert len(checks) >= 2
+
+
+def test_09_控えを書かなかった口座は10分は時刻のわけで起こさない_札は待たせない():
+    name = "alpha-threads"
+    woke = NOW
+    stale = {"v": 1, "post_at": NOW - datetime.timedelta(minutes=5), "collect_at": None,
+             "looked_at": NOW - datetime.timedelta(minutes=20), "repo_head": None,
+             "written_at": NOW - datetime.timedelta(minutes=5)}
+    one = NOW + datetime.timedelta(minutes=1)
+    assert tick.decide(name, scheduled=True, plan=stale, wakes=set(), remote_head=None, now=one,
+                       woke_at=woke) == frozenset()
+    assert tick.decide(name, scheduled=True, plan=None, wakes=set(), remote_head=None, now=one,
+                       woke_at=woke) == frozenset()
+    assert tick.decide(name, scheduled=True, plan=stale, wakes={wake.WEBHOOK}, remote_head=None, now=one,
+                       woke_at=woke) == {"wake", "webhook"}
+    later = NOW + tick.UNWRITTEN_BACKOFF
+    assert "post" in tick.decide(name, scheduled=True, plan=stale, wakes=set(), remote_head=None, now=later,
+                                 woke_at=woke)
+    # 書き直した回（written_at が起こした時刻より後）なら待たない
+    fresh = dict(stale, written_at=NOW + datetime.timedelta(seconds=30))
+    assert "post" in tick.decide(name, scheduled=True, plan=fresh, wakes=set(), remote_head=None, now=one,
+                                 woke_at=woke)
+
+
+def test_09_控えを書けない口座を毎分は起こさない(isolated_account, monkeypatch):
+    _quiet_tick(monkeypatch)
+    started = []
+    minutes = iter([NOW, NOW, NOW, NOW + datetime.timedelta(minutes=1)] + [NOW + datetime.timedelta(minutes=1)] * 20)
+
+    def now_fn():
+        return next(minutes)
+    runner = tick.Runner(spawn=lambda entry, whys: started.append(entry["name"]) or _Proc(polls=0),
+                         now_fn=now_fn)
+    tick.run(runner=runner, sleep=lambda _s: None, now_fn=now_fn)
+    assert len(started) == 1                 # 控えが無いので起こした（子は控えを書かずに終わる）
+    runner = tick.Runner(spawn=lambda entry, whys: started.append(entry["name"]) or _Proc(polls=0),
+                         now_fn=now_fn)
+    tick.run(runner=runner, sleep=lambda _s: None, now_fn=now_fn)
+    assert len(started) == 1                 # 1 分後の見回りは起こさない
+
+
+# ================================================================== 12. 重なった予約は 10 分の歩幅で起こす
+
+def test_12_同じ時刻に重なった予約は前の投稿から10分の歩幅で起こす(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=0, quiet_hours=None)
+    paths = [_place(account, f"p{i}.md", minutes_ago=5) for i in range(3)]
+    media = _Media()
+    _throw(account, media, NOW)
+    assert [_status(p) for p in paths].count("posted") == 1
+    cfg = accounts.load_account(account["name"])
+    later = NOW + datetime.timedelta(minutes=1)
+    at, why = core.next_post_plan(account["name"], cfg, now=later)
+    assert (at, why) == (NOW + core.POST_STRIDE, core.STRIDE_WHY)
+    # 見回りは 2 分後（控えの寄せ）に起こさず、10 分後の分に起こす。
+    plan = {"v": 1, "post_at": at, "collect_at": None, "looked_at": later, "repo_head": None, "written_at": later}
+    two = NOW + datetime.timedelta(minutes=2)
+    assert "post" not in tick.decide(account["name"], scheduled=True, plan=plan, wakes=set(), remote_head=None,
+                                     now=two)
+    assert "post" in tick.decide(account["name"], scheduled=True, plan=plan, wakes=set(), remote_head=None,
+                                 now=NOW + datetime.timedelta(minutes=10))
+
+
+def test_12_人が数分ずつ離した予約は歩幅で遅らせない(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=0, quiet_hours=None)
+    _place(account, "p0.md", minutes_ago=5)
+    _place(account, "p1.md", minutes_ago=-3)
+    media = _Media()
+    _throw(account, media, NOW)
+    cfg = accounts.load_account(account["name"])
+    at, why = core.next_post_plan(account["name"], cfg, now=NOW + datetime.timedelta(seconds=30))
+    assert why == "future" and at.replace(second=0) == NOW + datetime.timedelta(minutes=3)
