@@ -132,7 +132,7 @@ function waitFor(sc){var message=document.getElementById('message'),dots=documen
 }
 
 var ACCOUNT=/^[A-Za-z0-9_.:+,-]{1,64}$/,FILE=/^(?![-/])(?!.*\\)(?!.*\/\/)(?!(?:.*\/)?\.\.?(?:\/|$))[^\u0000-\u001f\u007f]{1,300}$/;
-var CONFIRM=/^[A-Za-z0-9_-]{12,128}$/,WINDOW='-3d,+14d';
+var CONFIRM=/^[A-Za-z0-9_-]{12,128}$/,WINDOW='-3d,+14d',DAY=/^\d{4}-\d{2}-\d{2}$/;
 var REASON={hold:'画面から止めた',revoke:'画面から取り消した',withdraw:'画面から出さないと決めた'};
 var LABEL={approve:'承認した',hold:'止めた',revoke:'取り消した',withdraw:'閉じた'};
 var state={account:null,requireGate:null,ledger:null,drafts:null,readOnly:false,card:null,last:null,asked:null};
@@ -242,9 +242,11 @@ function drawCard(){var card=state.card,box=document.getElementById('card'),f=do
   box.hidden=!card;clear(f);
   if(!card)return;
   document.getElementById('card-title').textContent={approve:'この中身で承認しますか',hold:'この原稿を止めますか',revoke:'この承認を取り消しますか',withdraw:'この原稿を閉じますか'}[card.command]||'確定';
+  // オートセット（publish_by）の原稿は時刻を THTH が置く。期間（置き始め〜出し切り日）と束の文を出す（監査 6.2.0 の危ない 2）。
+  field(f,'置き方',card.autosetText);
   card.files.forEach(function(x){var part=el('div','part');
     field(part,'宛先',x.account||card.account);
-    field(part,'日時',x.publish_at,'mono');
+    field(part,'日時',when(x),'mono');
     field(part,'原稿',x.file,'mono');
     if(typeof x.text==='string'){var b=el('div','field');b.append(el('div','label','本文'),el('div','value bodytext',x.text));part.appendChild(b);}
     field(part,'digest',typeof x.digest==='string'?x.digest.slice(0,8):null,'mono');
@@ -260,6 +262,15 @@ function drawCard(){var card=state.card,box=document.getElementById('card'),f=do
   b.textContent={approve:'この中身で承認',hold:'止める',revoke:'取り消す',withdraw:'閉じる'}[card.command]||'確定';
 }
 
+// 日時の欄: 時刻つきは publish_at。オートセットは「置き始め〜出し切り日（日と時刻は THTH が置く）」。
+function when(x){var a=x&&x.autoset;
+  if(a&&typeof a==='object'&&typeof a.publish_by==='string'&&DAY.test(a.publish_by)){
+    var from=typeof a.publish_from==='string'&&DAY.test(a.publish_from)?a.publish_from+' から ':'承認を確定した時から ';
+    var gap=typeof a.gap_days==='string'&&/^[0-9]{1,2}$/.test(a.gap_days)?'・返信は問いの '+a.gap_days+' 日後':'';
+    return from+a.publish_by+' までに出し切る（日と時刻は THTH が置く'+gap+'）';}
+  return x?x.publish_at:null;
+}
+
 function cardFrom(d){var command=typeof d.command==='string'?d.command:null;
   if(!command||!Object.prototype.hasOwnProperty.call(LABEL,command)||typeof d.confirm!=='string'||!CONFIRM.test(d.confirm))return null;
   var account=typeof d.account==='string'&&ACCOUNT.test(d.account)?d.account:null;
@@ -271,7 +282,9 @@ function cardFrom(d){var command=typeof d.command==='string'?d.command:null;
   var args=state.asked&&state.asked.command===command?state.asked.args:{account:account,files:files.map(function(x){return x.file;})};
   if(command!=='approve'){['reason','until','undo'].forEach(function(k){if(present(d[k]))args[k]=d[k];});}
   var gate=command==='approve'&&d.gate_required===true;
+  var autoset=Array.isArray(d.autoset)?d.autoset.filter(function(a){return a&&typeof a.text==='string'&&a.text;}):[];
   return {command:command,account:account,files:files,confirm:d.confirm,args:args,gate:gate,
+          autosetText:autoset.length?autoset[0].text+(autoset.length>1?'（ほかに '+(autoset.length-1)+' 束）':''):null,
           gateNote:typeof d.gate_note==='string'?d.gate_note:null,ready:!gate};
 }
 

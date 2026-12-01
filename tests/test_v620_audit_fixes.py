@@ -98,3 +98,73 @@ def test_危ない1_遅れた行だけを置き直しほかの行は動かさな
     second = {row["file"]: row["placed_at"] for row in autoset.load(ACCOUNT)["items"].values()}
     assert second[earliest] != first[earliest] and jst.parse(second[earliest]) >= later
     assert {n: v for n, v in second.items() if n != earliest} == {n: v for n, v in first.items() if n != earliest}
+
+
+# ================================================================== 危ない 2. 承認の画面のカードに出し切り日
+
+from tests.test_v620_backlog import NO_NODE, QREL, _html, _js_fn  # noqa: E402
+
+_FAKE_DOM = r"""
+function Node(tag){this.tag=tag;this.children=[];this.className='';this._text='';this.hidden=false;this.disabled=false;}
+Object.defineProperty(Node.prototype,'textContent',{get:function(){return this._text+this.children.map(function(c){return c.textContent;}).join('');},set:function(v){this._text=String(v);this.children=[];}});
+Object.defineProperty(Node.prototype,'firstChild',{get:function(){return this.children[0]||null;}});
+Node.prototype.appendChild=function(c){this.children.push(c);return c;};
+Node.prototype.append=function(){for(var i=0;i<arguments.length;i++)this.children.push(arguments[i]);};
+Node.prototype.removeChild=function(c){this.children.splice(this.children.indexOf(c),1);return c;};
+var nodes={};
+var document={createElement:function(t){return new Node(t);},getElementById:function(id){return nodes[id]||(nodes[id]=new Node('div'));}};
+"""
+
+
+def _draw_card_in_node(first_stage: dict):
+    """画面の `cardFrom` → `drawCard` を node で 1 段目の答えに当て、カードの欄（ラベルと値）を返す。"""
+    import json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        return NO_NODE
+    html = _html()
+    lines = [line for line in html.splitlines()
+             if line.startswith(("var ACCOUNT=", "var CONFIRM=", "var LABEL=", "var state="))]
+    fns = [_js_fn(html, name) for name in ("el", "clear", "present", "field", "when", "cardFrom", "drawCard")]
+    script = "\n".join([_FAKE_DOM, *lines, *fns,
+                        "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));",
+                        "state.card=cardFrom(d);drawCard();",
+                        "function rows(n){var out=[];n.children.forEach(function(c){",
+                        "  if(c.className==='field')out.push([c.children[0].textContent,c.children[1].textContent]);",
+                        "  else out=out.concat(rows(c));});return out;}",
+                        "process.stdout.write(JSON.stringify({card:state.card,rows:rows(nodes['card-fields'])}));"])
+    got = subprocess.run([node, "-e", script], input=json.dumps(first_stage), capture_output=True, text=True,
+                         timeout=30)
+    assert got.returncode == 0, got.stderr
+    return json.loads(got.stdout)
+
+
+def test_危ない2_承認の画面のカードに出し切り日と置き始めとTHTHが置くと束の文が出る(tmp_path, isolated_account_factory):
+    import json
+    from tests.conftest import init_git_pair, run_thth
+    from tests.test_v620_autoset import _text
+    fm = {"thth": "1", "account": ACCOUNT, "status": "draft", "publish_by": "2027-03-14",
+          "publish_from": "2027-03-10"}
+    pair = init_git_pair(tmp_path, seed_content=_text(fm, "## threads\n\n本文です。\n"))
+    isolated_account_factory(repo_dir=pair["work"], production=True, quiet_hours=["22:00", "06:00"],
+                             min_interval_hours=0, post_jitter_minutes=25)
+    path = os.path.join(pair["work"], QREL)
+    got = run_thth(["approve", path, "--json"])
+    assert got.stdout.strip(), got.stderr
+    first = json.loads(got.stdout)
+    assert first["status"] == "confirm_required", got.stdout + got.stderr
+    assert first["files"][0]["autoset"]["publish_by"] == "2027-03-14"
+    assert first["autoset"] and first["autoset"][0]["text"]
+    drawn = _draw_card_in_node(first)
+    if drawn is NO_NODE:
+        pytest.skip("node が無い")
+    rows = dict(drawn["rows"])
+    assert "2027-03-14" in rows["日時"] and "2027-03-10" in rows["日時"] and "THTH が置く" in rows["日時"], rows
+    assert rows["置き方"] == first["autoset"][0]["text"], rows
+    # 時刻つきの原稿は今までどおり publish_at（置き方の欄は出ない）。
+    plain = dict(first, autoset=None, files=[dict(first["files"][0], autoset=None,
+                                                   publish_at="2027-03-10T09:00:00+09:00")])
+    rows = dict(_draw_card_in_node(plain)["rows"])
+    assert rows["日時"] == "2027-03-10T09:00:00+09:00" and "置き方" not in rows
