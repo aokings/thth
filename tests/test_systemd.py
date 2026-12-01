@@ -53,7 +53,7 @@ def test_見回りのserviceはtickを呼ぶoneshot():
     text = systemd_gen.render_tick_service()
     assert "Type=oneshot" in text
     assert "thth tick" in text
-    assert "TimeoutStartSec=900" in text
+    assert "TimeoutStartSec=960" in text
 
 
 def test_cli_thth_systemdは口座ごとのtimerを前向きに断る(isolated_account):

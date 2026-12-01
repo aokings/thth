@@ -3024,7 +3024,7 @@ def show_measured(result: dict) -> int:
             age = row.get("age_hours")
             age_text = f"{age:.1f}h" if isinstance(age, (int, float)) else "?"
             # **`marks` は「どの刻みとして採ったか」で、経過時間ではない。**
-            # 6.0 までは timer が 10 分刻みで、刻みは最大 10 分遅れて拾われた（6.2.0 から見回りが
+            # 6.0 までは timer が 10 分刻みで、刻みは最大 10 分遅れて拾われた（6.1.2 から見回りが
             # 刻みの分に起こすので 0〜2 分）。古い行もあるので、判断には `age_hours` の実値を使う。
             mark_text = " ⚠同居" if row.get("marks_collapsed") else ""
             metrics = row.get("metrics") or {}
@@ -4279,7 +4279,7 @@ def principals_mod_uses(account_cfg) -> bool:
     return principals.uses_principal(account_cfg)
 
 
-# 口座の回のわけ（6.2.0・設計 起こし方 §5-3）。見回り（`thth tick`）が `--why` で渡す。引数なしは `sweep`
+# 口座の回のわけ（6.1.2・設計 起こし方 §5-3）。見回り（`thth tick`）が `--why` で渡す。引数なしは `sweep`
 # （古い timer・cron の利用者・戻しの道: 今までと同じ全部を、app の更新を見てから走らせる）。
 RUN_WHYS = ("post", "wake", "webhook", "collect", "sweep")
 
@@ -4297,7 +4297,7 @@ def _run_whys(raw) -> frozenset | None:
 def cmd_run(args) -> int:
     """口座の回（見回り `thth tick` か古い timer が呼ぶ形・throw ＋ collect）。
 
-    `--why`（6.2.0）: `post`（出す時刻・秒まで待ってから出す）・`wake`（起こし札・repo の先頭が動いた）・
+    `--why`（6.1.2）: `post`（出す時刻・秒まで待ってから出す）・`wake`（起こし札・repo の先頭が動いた）・
     `webhook`（Webhook で届いた分を台帳に写す）・`collect`（数字の刻みの時刻）・`sweep`（全件の見直し・全部）。
     わけつきの回は app の更新を見ない（見回りが 10 分に 1 回見る）。`scheduled: false` の口座は出さない
     （数字と知らせだけ）。最後に必ず `state/<口座>/next.json` を書く（`thth/wakeplan.py`）。
@@ -4434,7 +4434,7 @@ def _run_round(args, whys, *, legacy, sweep, started_at, notify, state_dir, ctx)
         if legacy:
             # app 自身を最新にしてから走る（設計 §3.2・**lock を取る前**）。進んでいたら
             # 同じ引数で 1 回だけ exec しなおすので、以降の行は新しいコードで動く。
-            # 6.2.0: わけつきの回（見回りが起こす）はしない（見回りが 10 分に 1 回見る）。
+            # 6.1.2: わけつきの回（見回りが起こす）はしない（見回りが 10 分に 1 回見る）。
             stale = selfupdate_mod.pull_and_reexec(sys.argv, log=print)
             if stale:
                 print(stale, file=sys.stderr)
@@ -4544,7 +4544,7 @@ def _run_round(args, whys, *, legacy, sweep, started_at, notify, state_dir, ctx)
             print(f"承認の確定待ちで予定時刻まで 3 時間を切った原稿が {confirm_due} 本あります"
                   f"（確定するまで出ません）。thth observe {args.account} の次の一手で確認してください",
                   file=sys.stderr)
-        # 知らせ（死活・運用通知・脈）は全件の見直しの回（10 分ごと＝今と同じ間隔）と、状態が動いた回だけ（6.2.0）。
+        # 知らせ（死活・運用通知・脈）は全件の見直しの回（10 分ごと＝今と同じ間隔）と、状態が動いた回だけ（6.1.2）。
         if sweep or state != "success" or result.action not in ("none", core.GATE_ACTION):
             notify(state, result=result, reason=held_reason, reapproval=reapproval,
                    confirm_due=confirm_due)
@@ -4558,7 +4558,7 @@ def _run_round(args, whys, *, legacy, sweep, started_at, notify, state_dir, ctx)
 
 
 def _sleep_until_post(account: str) -> None:
-    """控えの `post_at`（秒つき）まで、ロックを取らずに眠る（最長 59 秒・6.2.0）。起きてから錠を取り選び直す。"""
+    """控えの `post_at`（秒つき）まで、ロックを取らずに眠る（最長 59 秒・6.1.2）。起きてから錠を取り選び直す。"""
     from . import wakeplan
     plan = wakeplan.read(account)
     at = plan.get("post_at") if plan else None
@@ -5074,9 +5074,9 @@ def _map_project_name(value: str) -> str:
     return value
 
 
-# 6.2.0: 口座ごとの timer をやめた（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §7-1）。
+# 6.1.2: 口座ごとの timer をやめた（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §7-1）。
 PER_ACCOUNT_TIMER_RETIRED = (
-    "per_account_timer_retired: 口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.2.0 でやめました。"
+    "per_account_timer_retired: 口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.1.2 でやめました。"
     "なぜ: 毎分の見回り 1 本（thth tick）が、用のある口座だけをその分に起こします（出る時刻が 10 分刻みに丸まらない・"
     "口座を足すたびに unit を置かなくてよい）。"
     "通すには: 見回りの unit を 1 回だけ置きます: thth systemd --tick と thth systemd --tick --service の出力を"
@@ -5089,7 +5089,7 @@ def cmd_systemd(args) -> int:
     """`thth systemd --tick|--maintain|--meta-keepalive|--map <project>|--worker`: unit を生成して標準出力に出す。
 
     手で書くと刻みがずれるので生成に一本化する。MCP には出さない（運用コマンド）。口座を言う形
-    （`thth systemd <口座>`・`--collect-only`）は 6.2.0 から前向きな断り（見回りの unit を置く次の一手を言う）。"""
+    （`thth systemd <口座>`・`--collect-only`）は 6.1.2 から前向きな断り（見回りの unit を置く次の一手を言う）。"""
     from . import systemd_gen
     if args.account or getattr(args, "collect_only", False):
         print(PER_ACCOUNT_TIMER_RETIRED, file=sys.stderr)
@@ -5112,7 +5112,7 @@ def cmd_systemd(args) -> int:
         print("--credentials は --worker と併用してください", file=sys.stderr)
         return 2
     if getattr(args, "tick", False):
-        # 毎分の見回り（6.2.0）。口座ごとではない（1 台に 1 本）。
+        # 毎分の見回り（6.1.2）。口座ごとではない（1 台に 1 本）。
         sys.stdout.write(systemd_gen.render_tick_service() if args.service
                          else systemd_gen.render_tick_timer())
         return 0
@@ -5239,7 +5239,7 @@ def cmd_board(args) -> int:
             print(_line)
         for _line in _worker_version.lane_refusal_lines(app.get("lane_key_refusals")):
             print(_line)
-        # 6.2.0: 最後の毎分の見回り（`thth tick`）。記録が無ければ言わない（見回りを置く前の VM・手元）。
+        # 6.1.2: 最後の毎分の見回り（`thth tick`）。記録が無ければ言わない（見回りを置く前の VM・手元）。
         for _line in _tick_lines(summary.get("tick")):
             print(_line)
         # **台帳の置き場を 1 行**（設計 v2 §3・v2-2a）。下に並ぶ顔ぶれが
@@ -5399,7 +5399,7 @@ def cmd_board(args) -> int:
             # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・記録から 7 日）。
             for gone_item in row.get("recent_gone") or []:
                 print(f"  **{gone_item['message']}**")
-            # 6.2.0: 出す直前の関門で待たせている予約（止まりではない・待てば出る）。
+            # 6.1.2: 出す直前の関門で待たせている予約（止まりではない・待てば出る）。
             for held_item in row.get("gate_held") or []:
                 why = "今日の投稿の上限" if held_item.get("reason") == "daily_limit" else "連投の柵"
                 print(f"  {held_item['file']} は{why}で {held_item.get('next_at')} まで待っています（口座は止めていません）")
@@ -5761,7 +5761,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_systemd = sub.add_parser(
         "systemd", help="見回り（--tick）・保守・世間の層・常駐の unit を生成して標準出力に出す")
-    # 口座を言う形（6.2.0 でやめた）は前向きな断りに通す。
+    # 口座を言う形（6.1.2 でやめた）は前向きな断りに通す。
     p_systemd.add_argument("account", nargs="?", help=argparse.SUPPRESS)
     p_systemd.add_argument("--tick", action="store_true",
                            help="毎分の見回り（thth tick）の unit を出す（1 台に 1 本・口座ごとの timer の代わり）")
@@ -5789,7 +5789,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     from . import worker as worker_mod
     worker_mod.register(sub)
-    # 6.2.0: 毎分の見回り（`thth tick`・口座ごとの timer の代わり）。
+    # 6.1.2: 毎分の見回り（`thth tick`・口座ごとの timer の代わり）。
     from . import tick as tick_mod
     tick_mod.register(sub)
     # Meta 計画 段 6: Webhook の購読・取り込み・様子（`thth webhook subscribe|pull|status`）。

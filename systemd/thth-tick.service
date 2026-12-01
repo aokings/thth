@@ -9,4 +9,4 @@ Type=oneshot
 User=wt
 Environment=THTH_ROOT=/srv/thth
 ExecStart=/srv/thth/app/bin/thth tick
-TimeoutStartSec=900
+TimeoutStartSec=960

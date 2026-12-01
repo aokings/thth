@@ -455,3 +455,22 @@ def test_15_Threadsのdeleteは出て間もない自分の投稿を1回だけ記
     assert collect._note_webhook_deletes(TH_ACCOUNT, cfg, now=now, log=lambda _l: None) == ["1796"]
     assert collect._note_webhook_deletes(TH_ACCOUNT, cfg, now=now, log=lambda _l: None) == []
     assert list(recent_gone.read(state)) == ["1796"]
+
+
+def test_16_予約しない口座は見回りが起こさない(monkeypatch):
+    """監査 6.1.2 の危ない 2: `scheduled: false` の口座（店・審査の試し・個人の口座）に自動の採取を始めない。
+    口座ごとの timer を置いていたのも予約で出す口座だけだった。1 口座の想定外の例外で全体を落とさない（軽い 10）。"""
+    import contextlib
+    from thth import accounts, tick
+    cfgs = {"on": {"scheduled": True}, "off": {"scheduled": False}, "boom": None}
+
+    def load(name):
+        if cfgs[name] is None:
+            raise RuntimeError("想定外")
+        return cfgs[name]
+    monkeypatch.setattr(accounts, "list_workspace_dirs", lambda: ["main"])
+    monkeypatch.setattr(accounts, "use_workspace", lambda ws: contextlib.nullcontext())
+    monkeypatch.setattr(accounts, "list_account_names", lambda: list(cfgs))
+    monkeypatch.setattr(accounts, "load_account", load)
+    monkeypatch.setattr(accounts, "repo_state", lambda cfg: "none")
+    assert [e["name"] for e in tick.entries()] == ["on"]

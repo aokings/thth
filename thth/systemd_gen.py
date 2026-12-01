@@ -1,6 +1,6 @@
 """`thth systemd`: 見回り・保守・世間の層・常駐の unit を生成して標準出力に出す（手で書くと刻みがずれる）。
 
-**6.2.0 で口座ごとの timer（`thth@<口座>.timer`・`thth-collect@<口座>.timer`）をやめた**
+**6.1.2 で口座ごとの timer（`thth@<口座>.timer`・`thth-collect@<口座>.timer`）をやめた**
 （`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md`）。毎分の見回り 1 本（`thth-tick.timer` →
 `thth tick`）が、用のある口座だけ口座の回（`thth run <口座> --why …`）を起こす。口座を足しても unit を置かない
 （台帳の `scheduled` が唯一のスイッチ）。`thth systemd <口座>` は前向きな断り（`cli.cmd_systemd`）。
@@ -21,11 +21,11 @@ def offset_minutes(account_name: str, tick_minutes: int) -> int:
     return int(digest[:8], 16) % tick_minutes
 
 
-# 見回り（6.2.0）。毎分の :00 に起き、systemd が寄せる幅を 1 秒にする（既定の 1 分だと起きる秒が 0〜数秒ぶれる・L20）。
+# 見回り（6.1.2）。毎分の :00 に起き、systemd が寄せる幅を 1 秒にする（既定の 1 分だと起きる秒が 0〜数秒ぶれる・L20）。
 TICK_ONCALENDAR = "*:*:00"
 TICK_ACCURACY = "1s"
 # 見回り 1 回の上限（10 分で新しい子を起こすのをやめ、居る子（各 300 秒まで）を待って終わる）。
-TICK_TIMEOUT_SECONDS = 900
+TICK_TIMEOUT_SECONDS = 960
 
 
 def render_tick_timer() -> str:

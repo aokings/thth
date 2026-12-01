@@ -105,7 +105,7 @@ def _repo_state(account_cfg: dict) -> dict:
 
 
 def timer_units(account_name: str) -> tuple[str, str]:
-    """口座を起こす timer（6.2.0 から全口座で共通: 毎分の見回りと毎日の手入れ）。
+    """口座を起こす timer（6.1.2 から全口座で共通: 毎分の見回りと毎日の手入れ）。
 
     口座ごとの `thth@<口座>.timer`・`thth-collect@<口座>.timer` はやめた（設計 起こし方 L1・L16）。
     名前の引数は呼ぶ側の形を変えないために残す。"""

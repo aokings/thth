@@ -738,7 +738,7 @@ def board_summary(now=None) -> dict:
         soon_cell = unapproved_soon(name, now=now)[name]
         # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・`thth/recent_gone.py`）。読むだけ。
         recent_gone = recent_gone_mod.visible(name, state_dir, now=now, retracted_ids=retracted_ids)
-        # 6.2.0: 出す直前の関門（1 日の上限・連投の柵）で待たせている予約。読むだけ。
+        # 6.1.2: 出す直前の関門（1 日の上限・連投の柵）で待たせている予約。読むだけ。
         gate_held = post_gate_mod.visible(state_dir, now=now)
         accounts_out.append({
             "account": name,
@@ -777,9 +777,9 @@ def board_summary(now=None) -> dict:
             "stuck": (incident_mod.stuck(name, state_dir) or meta_stuck.get(name)
                       or recent_gone_mod.stuck_row(name, recent_gone)
                       or post_gate_mod.stuck_row(name, gate_held)),
-            # 6.2.0: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
+            # 6.1.2: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
             "gate_held": gate_held,
-            # 6.2.0: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。
+            # 6.1.2: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。
             "next_wake": _next_wake(name),
             # 出て 48 時間の内に媒体から消えた自分の投稿（記録から 7 日・取り下げの記録があれば出ない）。
             "recent_gone": recent_gone,
@@ -941,7 +941,7 @@ def board_summary(now=None) -> dict:
             "app": app,
             # 権限の不使用の見張りの全体（`permission_watch`・足すだけ）。
             "meta_watch": meta_view,
-            # 6.2.0: 最後の毎分の見回り（`thth tick`・`state/_tick/last.json`）。走っていなければ None。
+            # 6.1.2: 最後の毎分の見回り（`thth tick`・`state/_tick/last.json`）。走っていなければ None。
             "tick": _tick_cell()}
 
 

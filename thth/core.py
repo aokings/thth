@@ -67,7 +67,7 @@ class ThrowResult:
     next_at: str | None = None
     # その断りの静的な詳細（`GuardRefused.reason`・`burst`・`reply_daily` など。なぜの文の分岐を選ぶ）。
     reason: str | None = None
-    # 次に起こしてよい時刻の理由（6.2.0・`post_gate` の待ち `daily_limit`／`burst`）。`next_at` と組で使う。
+    # 次に起こしてよい時刻の理由（6.1.2・`post_gate` の待ち `daily_limit`／`burst`）。`next_at` と組で使う。
     next_why: str | None = None
 
 
@@ -178,7 +178,7 @@ def held_items_for_account(account_name: str, account_cfg: dict, *, now) -> list
 
 
 def next_post_plan(account_name: str, account_cfg: dict, *, now) -> tuple:
-    """次に出せる時刻とその理由（6.2.0・`state/<口座>/next.json` の `post_at`・`post_why`）。**読むだけ**。
+    """次に出せる時刻とその理由（6.1.2・`state/<口座>/next.json` の `post_at`・`post_why`）。**読むだけ**。
 
     `select` の「次に出せる時刻」に、口座の待ち（Meta の量の制限）・出す直前の関門（1 日の上限・連投の柵）・
     返信の窓・スレッド連投・はてなのブックマークのまとめを重ねる。人の手が要る止まり（止めの印・媒体の断り・
@@ -352,7 +352,7 @@ def _account_locks(account_name: str, account_cfg: dict, state_dir: str, wait=0)
 # 150 秒待つと足して service の timeout（300 秒）を越えて途中で切られるので、待つのは
 # `RunWait` の 1 つの締め切りまで（あとの段は残りだけ待つ。残りが 0 なら待たずに見送る）。
 #
-# 6.2.0: 毎分の見回り（`thth tick`）は同じ repo の口座を順に起こすので、見回りの回どうしは
+# 6.1.2: 毎分の見回り（`thth tick`）は同じ repo の口座を順に起こすので、見回りの回どうしは
 # ここで待たない（設計 起こし方 L15）。待つのは、人の手の `thth collect`・`thth approve` や、
 # 切り替えの間に残る古い口座ごとの timer と重なったときだけ。150 秒は、見回りの子の上限
 # （`tick.CHILD_TIMEOUT_SECONDS`・300 秒）の内に収まるのでそのまま残す。
@@ -853,7 +853,7 @@ def _when_phrase(at) -> str:
     if at is None:
         return "次の回で出ます"
     at = jst.to_jst(at)
-    # 6.2.0: 見回りが控え（next.json）のその分に起こすので「ごろ」でなく「に」。
+    # 6.1.2: 見回りが控え（next.json）のその分に起こすので「ごろ」でなく「に」。
     if at.time() == datetime.time(0, 0):
         return f"{at.strftime('%m/%d')} 0 時に出ます"
     return f"{at.strftime('%H:%M')} に出ます"
@@ -1129,7 +1129,7 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
             # 次の原稿へ進む（この原稿は excluded_paths に入り、次の select でも not_after_passed で落ちる）。
             continue
         if one_result.action == GATE_ACTION:
-            # 6.2.0: 関門（1 日の上限・連投の柵）で待たせた。口座は止めない。投稿はこの回ではもう出さない
+            # 6.1.2: 関門（1 日の上限・連投の柵）で待たせた。口座は止めない。投稿はこの回ではもう出さない
             # （上限と柵は口座の数なので、次の原稿も同じ所で当たる）。返信は続ける。
             skip_posts = True
             gate_at = jst.parse(one_result.next_at)
@@ -1410,7 +1410,7 @@ def _announce_for_post(chosen, resolution, account_cfg):
 
 # 4.5.6: 公開の直前に出さない期限を過ぎて出さなかった 1 本の `action`（口座は止めない・exit 0）。
 NOT_AFTER_ACTION = "not_after_passed"
-# 6.2.0: 出す直前の関門（`thth/post_gate.py`・投稿の 1 日の上限と連投の柵）で待たせた 1 本。口座は止めない。
+# 6.1.2: 出す直前の関門（`thth/post_gate.py`・投稿の 1 日の上限と連投の柵）で待たせた 1 本。口座は止めない。
 GATE_ACTION = "post_gate_wait"
 
 
@@ -1479,7 +1479,7 @@ def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, se
     # run の始めの時刻で選ぶので、返信を出していた間・前の原稿を出していた間に期限を過ぎることがある。
     if queuefile.not_after_blocks(chosen.front_matter, _deadline_now(now)):
         return _not_after_result(account_name, state_dir, run_id, mode, chosen, now, log)
-    # 6.2.0（設計 起こし方 §6-2）: 予約の投稿にも、出す直前に投稿の 1 日の上限と連投の柵を通す（inflight を書く前・
+    # 6.1.2（設計 起こし方 §6-2）: 予約の投稿にも、出す直前に投稿の 1 日の上限と連投の柵を通す（inflight を書く前・
     # 何も送らないうちに）。当たればその原稿だけを待たせる（承認のまま・口座は止めない）。返信は返信の窓が数える。
     if not select_mod.is_reply(chosen.front_matter):
         gate_result = _post_gate(account_name, account_cfg, state_dir, run_id, mode, chosen, now, log)

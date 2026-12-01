@@ -1,4 +1,4 @@
-"""毎分の見回り `thth tick`（6.2.0・`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §5）。
+"""毎分の見回り `thth tick`（6.1.2・`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §5）。
 
 口座ごとの 10 分の timer 21 本（`thth@<口座>.timer`）に替わる、ただ 1 本の起こし役。`thth-tick.timer`（毎分 :00・
 `AccuracySec=1s`）か cron の `* * * * * thth tick` で起き、**用のある口座だけ**口座の回（`thth run <口座> --why …`）を
@@ -134,13 +134,17 @@ def entries() -> list:
                 for name in names:
                     try:
                         cfg = accounts.load_account(name)
-                    except accounts.AccountError:
+                        # 予約で出す口座（`scheduled: true`）だけを回す。口座ごとの timer を置いていたのもこの口座だけで、
+                        # `scheduled: false` の口座（店・審査の試し・持ち主の個人の口座など）に自動の採取を始めない
+                        # （監査 6.1.2 の危ない 2・今の動きを変えない）。
+                        if not cfg.get("scheduled", True):
+                            continue
+                        repo = None
+                        if accounts.repo_state(cfg) == accounts.REPO_OK:
+                            repo = os.path.realpath(accounts.resolved_repo_dir(cfg))
+                    except Exception:  # noqa: BLE001 — 1 口座の想定外で見回り全体を落とさない（監査 6.1.2 の軽い 10）
                         continue  # 退出中・止めた・壊れた台帳は起こさない（回が断るだけ）
-                    repo = None
-                    if accounts.repo_state(cfg) == accounts.REPO_OK:
-                        repo = os.path.realpath(accounts.resolved_repo_dir(cfg))
-                    out.append({"name": name, "ws": ws, "scheduled": bool(cfg.get("scheduled", True)),
-                                "repo": repo})
+                    out.append({"name": name, "ws": ws, "scheduled": True, "repo": repo})
         except accounts.AccountError:
             continue
     return out

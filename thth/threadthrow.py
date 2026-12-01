@@ -110,7 +110,7 @@ def due_bundles(account_cfg: dict, *, now, tree_sha) -> list:
 
 
 def pending_bundles(account_cfg: dict, *, tree_sha) -> list:
-    """承認済みで出し切っていない束と、その `publish_at`（6.2.0・`core.next_post_plan`）。読むだけ。
+    """承認済みで出し切っていない束と、その `publish_at`（6.1.2・`core.next_post_plan`）。読むだけ。
 
     時刻前の束も含める（`due_bundles` は時刻の来た物だけ）。撤回・形の誤り・出さない期限を過ぎた物は外す。
     """
@@ -337,7 +337,7 @@ def _locked_step(account_name, account_cfg, rel_path, repo_dir, state_dir, *,
                            f"撤回されています（{fm.get('revoked_at')}）",
                            run_id=(run or {}).get("run_id"))
 
-    # 6.2.0（設計 起こし方 §6-2）: 束の 1 段目（根）を出す前に、1 本の原稿と同じ関門（投稿の 1 日の上限と連投の柵）を
+    # 6.1.2（設計 起こし方 §6-2）: 束の 1 段目（根）を出す前に、1 本の原稿と同じ関門（投稿の 1 日の上限と連投の柵）を
     # 通す。2 段目以降は根への返信なので返信と同じく数えない（始めた束は途中で止めない）。当たれば口座を止めずに待つ。
     if run is None:
         from . import post_gate
