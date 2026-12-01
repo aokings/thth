@@ -729,6 +729,66 @@ def _late_warning(fm: dict, account_cfg: dict, announce_note: dict | None = None
     return warning
 
 
+def _autoset_groups(prepared: list) -> dict:
+    """オートセットの原稿を口座と期間ごとに（`{(口座, 束): [準備]}`）。"""
+    from . import autoset as autoset_mod
+    groups = {}
+    for one in prepared:
+        if not one.get("autoset"):
+            continue
+        try:
+            fm = queuefile.parse(one["path"]).front_matter
+            spec = autoset_mod.spec_of(fm)
+        except (OSError, ValueError):
+            continue
+        groups.setdefault((one["account"], autoset_mod.bundle_id(spec)), []).append((one, fm))
+    return groups
+
+
+def _autoset_previews(prepared: list, synced_sha) -> list:
+    """承認の 1 段目の見込み（6.2.0・設計 オートセット §2-1・§5-7）。置き切れなければ断りの文の並び。
+
+    各準備に `autoset_view`（束の見込み）と `autoset_projected`（原稿の見込みの時刻・問い 2 の推しで --json だけ）を
+    足す。見込みは書かない（置くのは確定のとき）。"""
+    from . import autoset as autoset_mod
+    problems = []
+    for (account, _bid), members in sorted(_autoset_groups(prepared).items()):
+        try:
+            cfg = accounts_mod.load_account(account)
+            files = core.list_queue_files(cfg, tree_sha=synced_sha)
+            view = autoset_mod.preview([(one["path"], fm) for one, fm in members], account=account,
+                                       account_cfg=cfg, files=files, now=jst.now_jst())
+        except (accounts_mod.AccountError, ValueError, OSError) as exc:
+            problems.append(f"{members[0][0]['path']}: オートセットの見込みを作れません（{exc}）")
+            continue
+        for one, _fm in members:
+            one["autoset_view"] = view
+            one["autoset_projected"] = view["times"].get(os.path.basename(one["path"]))
+        if view["problem"]:
+            problems.append(view["text"])
+    return problems
+
+
+def _autoset_place(prepared: list, synced_sha) -> list:
+    """確定した承認のうちオートセットの原稿を置く（置いた控えに書く）。束ごとの結果の並び。"""
+    from . import autoset as autoset_mod
+    out = []
+    for account in sorted({one["account"] for one in prepared if one.get("autoset")}):
+        try:
+            cfg = accounts_mod.load_account(account)
+            files = core.list_queue_files(cfg, tree_sha=synced_sha)
+            autoset_mod.maintain(account, cfg, files, now=jst.now_jst(), why="approve")
+            names = {os.path.basename(one["path"]) for one in prepared if one["account"] == account}
+            for view in autoset_mod.bundles(account, cfg, files, now=jst.now_jst()):
+                if names & set(view["open_files"]):
+                    out.append({"account": account, "bundle": view["bundle"], "per_day": view["per_day"],
+                                "overflow": len(view["overflow"]), "by": view["by"]})
+        except Exception as exc:  # noqa: BLE001 — 承認は台帳に書けている。置くのは口座の回がもう一度する
+            print(f"オートセットを置けませんでした（{exc.__class__.__name__}）。口座の次の回が置きます",
+                  file=sys.stderr)
+    return out
+
+
 def _prepare_one(path: str):
     """承認できるかを検査して `(準備, 断る理由)` を返す（何も書き換えない）。"""
     from . import bundle as bundle_mod
@@ -778,10 +838,15 @@ def _prepare_one(path: str):
     # 一段目で見せた場所と共有の有無が、承認の対象そのもの。
     options = approval_mod.publish_options(fm)
     effective = approval_mod.effective_section(section, account_cfg, fm.get("topic"))
-    approved_sha = approval_mod.compute_approved_sha(
-        section=effective, account=account_name,
-        reply_to=approval_mod.reply_to_for_fingerprint(fm),
-        topic=fm.get("topic"), publish_at=fm.get("publish_at"), media_manifest=manifest, **options)
+    if approval_mod.is_autoset(fm):
+        # 6.2.0: オートセット（`publish_by`）の指紋は `thth-autoset-1`（期間は入る・置く時刻は入らない）。
+        approved_sha = approval_mod.compute_queue_sha(fm, section=effective, account=account_name,
+                                                      media_manifest=manifest)
+    else:
+        approved_sha = approval_mod.compute_approved_sha(
+            section=effective, account=account_name,
+            reply_to=approval_mod.reply_to_for_fingerprint(fm),
+            topic=fm.get("topic"), publish_at=fm.get("publish_at"), media_manifest=manifest, **options)
 
     announce_note = _announce_note(fm, account_cfg)
     warning = _late_warning(fm, account_cfg, announce_note)
@@ -812,6 +877,9 @@ def _prepare_one(path: str):
         "not_after_line": _not_after_line(fm),
         # 10/30: 緊急の札（指紋に入る・1 段目に見せる）。
         "urgent": options["urgent"],
+        # 6.2.0: オートセットの期間（指紋に入る・1 段目に見せる）。時刻つきの原稿には鍵ごと無い。
+        **({"autoset": {key: (str(fm.get(key)).strip() if fm.get(key) is not None else None)
+                        for key in approval_mod.AUTOSET_KEYS}} if approval_mod.is_autoset(fm) else {}),
         "approved_sha": approved_sha,
         "digest": approved_sha[:approval_mod.APPROVE_DIGEST_LENGTH],
     }, None
@@ -1059,6 +1127,9 @@ def cmd_approve(args) -> int:
         if args.confirm and args.confirm == bundle and not problems:
             # 店の下書きは、確定の段で 1 回だけ商品を読み直す（値段・公開・在庫切れが変わっていれば断る）。
             problems = [p for p in (_store_recheck(one["path"]) for one in prepared) if p]
+        if not problems:
+            # 6.2.0: オートセットの原稿は、出し切り日までに置けるかを先に見る（置けなければ 1 本も承認しない）。
+            problems = _autoset_previews(prepared, synced_sha)
         if problems:
             if digest_only and args.json:
                 # 4.5.3: --digest-only --json は断りも JSON で返す（本文は無し・digest は出さない）。
@@ -1145,6 +1216,8 @@ def cmd_approve(args) -> int:
             return 1
         # 確定したので確定待ちの控えを消す（設計 3.7.0 §B3）。
         _clear_pending(prepared, repo_dir)
+        # 6.2.0: オートセットの原稿を置く（同じロックの中・置いた控えに書く・承認の台帳はもう書いた）。
+        autoset_placed = _autoset_place(prepared, synced_sha)
     finally:
         repo_lock.release()
 
@@ -1159,12 +1232,19 @@ def cmd_approve(args) -> int:
                      "recorded": "ledger", "approval": gate,
                      "pushed": None, "push_error": None,
                      # 4.3: その場で送った返信（口座ごと・無ければ空の list・監査 低-6）。
-                     "sent_now": sent_now})
+                     "sent_now": sent_now,
+                     # 6.2.0: オートセットで置いた結果（束ごとの日ごとの本数）。オートセットが無ければ鍵ごと無し。
+                     **({"autoset": autoset_placed} if autoset_placed else {})})
     else:
         print(f"承認しました: {len(prepared)} 本（{approved_by}"
               + (f"・{gate}" if gate else "") + "・VM の台帳に記録・repo には書いていません）")
         for one in prepared:
-            print(f"  {os.path.basename(one['path'])} — {one['publish_at']}")
+            when = one['publish_at'] if not one.get('autoset') else f"〜{one['autoset']['publish_by']}（THTH が置く）"
+            print(f"  {os.path.basename(one['path'])} — {when}")
+        for row in autoset_placed:
+            per_day = "・".join(f"{d[5:].replace('-', '/')} {n} 本" for d, n in row["per_day"].items())
+            print(f"  オートセット {row['account']}（{row['bundle']}）: {per_day or '（なし）'}"
+                  + (f"・置き切れない {row['overflow']} 本" if row["overflow"] else ""))
         for line in core.due_replies_lines(sent_now):
             print(line)
     return 0
@@ -1481,9 +1561,14 @@ def _show_digest_only(prepared: list, bundle: str, repo_dir: str, args, note: st
                      "files": [{"file": one["path"], "account": one["account"], "digest": one["digest"],
                                 "publish_at": one.get("publish_at"),
                                 "warning": one.get("warning"),
+                                **({"autoset": one["autoset"]} if one.get("autoset") else {}),
                                 "lint_warnings": row["warnings"],
                                 **({"replaces": one["replaces"]} if one.get("replaces") else {})}
-                               for one, row in zip(prepared, lint_rows)]})
+                               for one, row in zip(prepared, lint_rows)],
+                     # 6.2.0: オートセットの束（本数・期間・日ごとの見込み）。無ければ鍵ごと無し。
+                     **({"autoset": [{k: v for k, v in row.items() if k != "text"}
+                                     for row in _autoset_summaries(prepared)]}
+                        if _autoset_summaries(prepared) else {})})
     else:
         print(bundle)
     if not args.json:
@@ -1719,6 +1804,21 @@ def _hold_of(path: str):
     return {"until": fm.get("held_until"), "reason": fm.get("held_reason") or ""}
 
 
+def _autoset_summaries(prepared: list) -> list:
+    """束ごとの見込み（`_autoset_previews` が足した `autoset_view`・同じ束は 1 つ）。"""
+    out, seen = [], set()
+    for one in prepared:
+        view = one.get("autoset_view")
+        if not view or (one["account"], view["bundle"]) in seen:
+            continue
+        seen.add((one["account"], view["bundle"]))
+        out.append({"account": one["account"], "bundle": view["bundle"], "from": view["from"], "by": view["by"],
+                    "count": view["count"], "replies": view["replies"], "per_day": view["per_day"],
+                    "mean": view.get("mean"), "lower": view.get("lower"), "upper": view.get("upper"),
+                    "projected": True, "text": view["text"]})
+    return out
+
+
 def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str = "",
                       pending_saved: bool | None = None, gate_note: str | None = None) -> None:
     """一段目: **出す本文をすべて全文表示する**。原稿は書き換えない（確定待ちの控えだけ
@@ -1767,11 +1867,20 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
                                 **({"replaces": one["replaces"]} if one.get("replaces") else {}),
                                 # 11/25: 止めている（期限の内）なら。確定すると止めは解ける。
                                 **({"held": holds[one["path"]]} if one["path"] in holds else {}),
-                                "digest": one["digest"]} for one in prepared]})
+                                # 6.2.0: オートセットの期間と見込みの時刻（見込みで約束ではない）。
+                                **({"autoset": dict(one["autoset"], projected_at=one.get("autoset_projected"))}
+                                   if one.get("autoset") else {}),
+                                "digest": one["digest"]} for one in prepared],
+                     # 6.2.0: 束ごとの見込み（日ごとの本数）。オートセットが無ければ鍵ごと無し。
+                     **({"autoset": _autoset_summaries(prepared)} if _autoset_summaries(prepared) else {})})
         return
     print(f"承認しません（確認の一段目です）: {len(prepared)} 本——**{NOT_UNTIL_CONFIRMED}**")
     if note:
         print(f"  {note}")
+    for summary in _autoset_summaries(prepared):
+        # 6.2.0（設計 オートセット §2-1・問い 2 の推し）: 日ごとの本数だけを文に出す。原稿ごとの時刻は --json と schedule。
+        print("")
+        print(summary["text"])
     for one in prepared:
         print("")
         replaces = _replaces_line(one)
@@ -1802,7 +1911,13 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
             continue
         print(f"=== {one['path']}")
         print(f"  account   : {one['account']}")
-        print(f"  publish_at: {one['publish_at']}")
+        if one.get("autoset"):
+            period = one["autoset"]
+            print(f"  publish_by: {period['publish_by']}（出し切り日・時刻は THTH が置く）"
+                  + (f"・publish_from: {period['publish_from']}" if period.get("publish_from") else "")
+                  + (f"・gap_days: {period['gap_days']}" if period.get("gap_days") else ""))
+        else:
+            print(f"  publish_at: {one['publish_at']}")
         print(f"  topic     : {one['topic'] or '（なし）'}")
         print(f"  reply_to  : {one['reply_to'] or '（なし）'}")
         if one.get("reply_to_file"):
@@ -2198,6 +2313,79 @@ def cmd_revoke(args) -> int:
             print("**すでに送信済みの要求は取り消せません。** 出てしまったものは"
                   "Threads の画面から手で消してください。")
     return 1 if refused else 0
+
+
+def cmd_autoset(args) -> int:
+    """`thth autoset <口座> [--replace] [--json]`（6.2.0・設計 オートセット §6-3）。
+
+    読むだけの形: 束ごとに期間・日ごとの本数・出た数と残り・置き切れない原稿・置き直しの記録。`--replace` は
+    まだ出ていない分を今から出し切り日までで置き直す（口座のロックと repo のロックを取る・承認は通らない
+    ——置いた時刻は承認の指紋に入らない）。"""
+    from . import autoset as autoset_mod
+    try:
+        accounts_mod.validate_name(args.account)
+        cfg = accounts_mod.load_account(args.account)
+    except accounts_mod.AccountError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    problem = autoset_mod.account_problem(cfg)
+    events = []
+    if args.replace:
+        if problem is not None:
+            print(f"{problem}: この口座ではオートセットを置けません（thth lint の行と同じ理由）。"
+                  "揺らぎをオンにするなら thth account set <口座> post_jitter_minutes 25 --by <名前>", file=sys.stderr)
+            return 1
+        # ロックの順は run と同じ（repo → 口座）。
+        repo_dir = cfg.get("repo_dir")
+        locks = []
+        if isinstance(repo_dir, str) and repo_dir:
+            locks.append(lock_mod.AccountLock(accounts_mod.repo_lock_path_for(repo_dir)))
+        locks.append(lock_mod.AccountLock(accounts_mod.account_lock_path_for(args.account)))
+        held = []
+        try:
+            for lock in locks:
+                try:
+                    lock_mod.acquire(lock, args.wait)
+                except lock_mod.LockBusy:
+                    print(f"いま {args.account} の回か承認が動いています。--wait <秒> で空くのを待てます。",
+                          file=sys.stderr)
+                    return 1
+                held.append(lock)
+            files = core.list_queue_files(cfg, tree_sha=writeback_mod.upstream_sha(repo_dir))
+            events = autoset_mod.maintain(args.account, cfg, files, now=jst.now_jst(), force=True, why="replace")
+        finally:
+            for lock in reversed(held):
+                lock.release()
+    files = core.list_queue_files(cfg, tree_sha=writeback_mod.upstream_sha(cfg.get("repo_dir")))
+    rows = autoset_mod.bundles(args.account, cfg, files, now=jst.now_jst())
+    stuck = autoset_mod.stuck_row(args.account, cfg, files, now=jst.now_jst())
+    if args.json:
+        _print_json({"account": args.account, "problem": problem, "bundles": rows, "replaced": events,
+                     "stuck": stuck})
+        return 0
+    if problem is not None:
+        print(f"{problem}: この口座ではオートセットを置きません（揺らぎがオフ・はてな）。")
+    if args.replace:
+        for event in events:
+            print(f"置き直しました: {event['bundle']} の {event['n']} 本（動いた {event['moved']} 本・"
+                  f"置き切れない {event['overflow']} 本）")
+    if not rows:
+        print(f"{args.account}: オートセットの束はありません")
+        return 0
+    for row in rows:
+        per_day = "・".join(f"{d[5:].replace('-', '/')} {n} 本" for d, n in row["per_day"].items())
+        print(f"{row['from'] or '承認の時'}〜{row['by']}  出た {row['posted']} 本・残り {row['left']} 本"
+              + ("  ← 出し切り日を過ぎました（残りは出しません）" if row["passed"] else ""))
+        print(f"  日ごと: {per_day or '（なし）'}")
+        if row["overflow"]:
+            print(f"  置き切れない: {'・'.join(row['overflow'])}")
+        for event in row["log"][-3:]:
+            print(f"  記録 {event.get('at', '')[:16]}  {event.get('why')}  {event.get('n')} 本"
+                  f"（動いた {event.get('moved')}・置き切れない {event.get('overflow')}）")
+    if stuck:
+        print(f"⚠ {stuck['code']}: {stuck['what']}")
+        print(f"  直し方: {stuck['fix']}")
+    return 0
 
 
 def cmd_approvals(args) -> int:
@@ -4241,9 +4429,17 @@ def show_schedule(rows) -> int:
         # 12/1: 出す目安（口座の post_jitter_minutes で publish_at からずらした時刻）。違うときだけ。
         estimate = row.get("post_at_estimate")
         estimate = f" [目安 {str(estimate)[11:16]}]" if estimate else ""
+        # 6.2.0: オートセット（「自」は THTH が置いた印・「〜12/14」は出し切り日・見込みは「見込み」）。
+        auto = row.get("autoset")
+        if auto:
+            by = str(auto.get("by") or "")[5:].replace("-", "/")
+            estimate += (f"  自 〜{by}" + ("（見込み）" if auto.get("projected") else "")
+                         + (f"・置き直し {auto['replaced']} 回" if auto.get("replaced") else ""))
         print(f"{str(row.get('publish_at') or '')[:16]}  {mark}  {row['account']:22} "
               f"{row['file']:28}{topic}{urgent}{estimate} {row['head']}{overdue}")
-    print(f"—— {len(rows)} 本（承認済み {sum(1 for r in rows if r['status'] == 'approved')}）")
+    autoset_rows = [r for r in rows if r.get("autoset")]
+    tail = f"・オートセット {len(autoset_rows)} 本" if autoset_rows else ""
+    print(f"—— {len(rows)} 本（承認済み {sum(1 for r in rows if r['status'] == 'approved')}{tail}）")
     return 0
 
 
@@ -5526,6 +5722,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_approvals.add_argument("account")
     p_approvals.add_argument("--json", action="store_true")
     p_approvals.set_defaults(func=cmd_approvals)
+
+    p_autoset = sub.add_parser(
+        "autoset", help="オートセット（publish_by）の束を見る・置き直す（6.2.0・承認は通らない）")
+    p_autoset.add_argument("account")
+    p_autoset.add_argument("--replace", action="store_true",
+                           help="まだ出ていない分を今から出し切り日までで置き直す（口座のロックを取る・承認は通らない）")
+    p_autoset.add_argument("--json", action="store_true")
+    p_autoset.add_argument("--wait", type=lock_mod.wait_seconds, default=0, help="ロックを待つ秒数（既定 0）")
+    p_autoset.set_defaults(func=cmd_autoset)
 
     p_account = sub.add_parser(
         "account", help="1 アカウントの状態を一枚で述べる（投稿できる状態かどうか）")

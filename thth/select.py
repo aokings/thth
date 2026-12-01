@@ -17,6 +17,7 @@ import os
 
 from . import adapters as adapters_mod
 from . import approval as approval_mod
+from . import autoset as autoset_mod
 from . import post_jitter
 from . import postid as postid_mod
 from . import queuefile
@@ -210,8 +211,10 @@ def resolve_reply_to_file(qf, *, account_name: str, pool=None,
 # - invalid: それ以外の要確認（型外・文字数・重複本文・未照合の中身 等）
 # - announces_unresolved（4.0 S4 §9.4）: 告知の結ぶ記事が conflict・deleted・無い・読めない（待ちは入れない）
 # - not_after_passed（4.5.6）: 出さない期限（`not_after`）を過ぎた（もう出さない・期限を延ばすなら再承認）
+# - autoset_deadline_passed（6.2.0）: オートセットの出し切り日を過ぎた（もう出さない・延ばすなら再承認）
+#   （置き切れない見込みの `autoset_tight` は数えない——前もっての知らせで、board の stuck に黄で出す）
 HELD_CATEGORIES = ("approval_stale", "reply_to_unresolved", "stale", "invalid", "announces_unresolved",
-                   "not_after_passed")
+                   "not_after_passed", "autoset_deadline_passed")
 HELD_PREFIX = "approved_but_held"
 
 
@@ -232,6 +235,10 @@ def held_category(reason) -> str | None:
         return "stale"
     if reason == queuefile.NOT_AFTER_PASSED:
         return "not_after_passed"
+    if reason == autoset_mod.DEADLINE_PASSED:
+        return "autoset_deadline_passed"
+    if reason == autoset_mod.TIGHT:
+        return None
     return "invalid"
 
 
@@ -266,13 +273,20 @@ def held_items(result: SelectResult, files, now: datetime.datetime) -> list:
         except ValueError:
             publish_at = None
         due = publish_at is None or publish_at <= now
-        out.append({
+        row = {
             "file": os.path.basename(path), "reason": reason, "category": category,
             "publish_at": publish_at.isoformat() if publish_at else None,
             "due": due,
             "elapsed_hours": (round((now - publish_at).total_seconds() / 3600.0, 1)
                               if publish_at is not None and due else None),
-        })
+        }
+        if qf is not None and autoset_mod.is_autoset(qf.front_matter):
+            # 6.2.0: オートセットの原稿は出し切り日と延ばし方を添える（morning の「出られない」の行）。
+            row["publish_by"] = str(qf.front_matter.get("publish_by")).strip()
+            fix = autoset_mod.held_fix(reason, qf.front_matter.get("account") or "")
+            if fix:
+                row["fix"] = fix
+        out.append(row)
     out.sort(key=lambda row: (row["publish_at"] or "", row["file"]))
     return out
 
@@ -505,6 +519,7 @@ def _validate_all(files, *, account_name: str, account_cfg: dict, recent_texts: 
 
     media = account_cfg["media"]
     hashtags_allowed = bool(account_cfg.get("hashtags", True))
+    autoset_data = None  # オートセットの置いた控え（初めて要るときに 1 回だけ読む）
 
     for qf in files:
         fm = qf.front_matter
@@ -534,19 +549,31 @@ def _validate_all(files, *, account_name: str, account_cfg: dict, recent_texts: 
         # ここでは見ない（時刻の関門は 2 段目・`_apply_timing_gate()`）。
         # `rejections` にも積む（`type_mismatch`・`needs_review` だけだと board が
         # 「なぜ要確認か」を機械可読な理由付きで拾えない・外部レビュー再レビュー C）。
-        publish_at_raw = fm.get("publish_at")
-        if not publish_at_raw or "+09:00" not in publish_at_raw:
-            type_mismatch.append(path)
-            needs_review.append(path)  # approved なのに型外
-            rejections.append(Rejection(path, "publish_at_invalid"))
-            continue
-        try:
-            publish_at = queuefile.parse_publish_at(publish_at_raw)
-        except ValueError:
-            type_mismatch.append(path)
-            needs_review.append(path)
-            rejections.append(Rejection(path, "publish_at_invalid"))
-            continue
+        # 5'. オートセット（6.2.0・`publish_by`）: 時刻は THTH が置いた控え（`autoset.json`）から取る（下の 9c）。
+        # 書き方の誤り（publish_at と両方・日付の形・gap_days）と口座の誤り（はてな・揺らぎがオフ）はここで言う。
+        # 出し切りを過ぎたかは時刻に依るので 2 段目（`_timing_gate()`）。
+        is_autoset = autoset_mod.touches(fm)
+        if is_autoset:
+            autoset_problem = autoset_mod.static_problem(fm) or autoset_mod.account_problem(account_cfg)
+            if autoset_problem is not None:
+                rejections.append(Rejection(path, autoset_problem))
+                needs_review.append(path)
+                continue
+            publish_at = None
+        else:
+            publish_at_raw = fm.get("publish_at")
+            if not publish_at_raw or "+09:00" not in publish_at_raw:
+                type_mismatch.append(path)
+                needs_review.append(path)  # approved なのに型外
+                rejections.append(Rejection(path, "publish_at_invalid"))
+                continue
+            try:
+                publish_at = queuefile.parse_publish_at(publish_at_raw)
+            except ValueError:
+                type_mismatch.append(path)
+                needs_review.append(path)
+                rejections.append(Rejection(path, "publish_at_invalid"))
+                continue
 
         # 5b. 出さない期限（`not_after`・4.5.6）の形と、publish_at より前でないか。時刻に依らない
         # 誤りだけをここで言う（**過ぎたかどうかは 2 段目**・`_apply_timing_gate()`）。
@@ -595,11 +622,18 @@ def _validate_all(files, *, account_name: str, account_cfg: dict, recent_texts: 
             rejections.append(Rejection(path, "approval_stale"))
             needs_review.append(path)
             continue
-        expected_sha = approval_mod.compute_approved_sha(
-            section=approval_mod.effective_section(section, account_cfg, fm.get("topic")), account=account_name,
-            reply_to=approval_mod.reply_to_for_fingerprint(fm),
-            topic=fm.get("topic"), publish_at=publish_at,
-            media_manifest=manifest, **approval_mod.publish_options(fm))
+        if is_autoset:
+            # オートセットの指紋（`thth-autoset-1`）。置いた時刻は入らない——置き直しても approval_stale にならない。
+            expected_sha = approval_mod.compute_autoset_sha(
+                section=approval_mod.effective_section(section, account_cfg, fm.get("topic")), account=account_name,
+                reply_to=approval_mod.reply_to_for_fingerprint(fm), topic=fm.get("topic"),
+                media_manifest=manifest, **approval_mod.autoset_fields(fm), **approval_mod.publish_options(fm))
+        else:
+            expected_sha = approval_mod.compute_approved_sha(
+                section=approval_mod.effective_section(section, account_cfg, fm.get("topic")), account=account_name,
+                reply_to=approval_mod.reply_to_for_fingerprint(fm),
+                topic=fm.get("topic"), publish_at=publish_at,
+                media_manifest=manifest, **approval_mod.publish_options(fm))
         if not approved_sha or approved_sha != expected_sha:
             rejections.append(Rejection(path, "approval_stale"))
             needs_review.append(path)
@@ -747,6 +781,13 @@ def _validate_all(files, *, account_name: str, account_cfg: dict, recent_texts: 
             resolution = dict(resolution or {}, announces=told.delivery, article_url=told.url,
                               article=told.article)
 
+        # 9c. オートセットの置いた時刻（控え `state/<口座>/autoset.json` の、承認の指紋が同じ行）。置いていなければ
+        # `autoset.Unplaced` を時刻の代わりに渡す（2 段目が出し切りを先に見てから、置いていない／置き切れないを言う）。
+        if is_autoset:
+            if autoset_data is None:
+                autoset_data = autoset_mod.load(account_name)
+            publish_at = autoset_mod.placement(autoset_data, qf)
+
         validated.append((qf, publish_at, section, resolution))
 
     return validated, rejections, type_mismatch, needs_review
@@ -797,7 +838,12 @@ def _next_time(validated, *, account_cfg, now, last_post_at, bypass_pace, accoun
     for qf, publish_at, _section, _resolution in validated:
         if queuefile.not_after_blocks(qf.front_matter, now):
             continue
-        if now - publish_at > datetime.timedelta(days=stale_days):
+        if autoset_mod.is_autoset(qf.front_matter):
+            # オートセット: 出し切りを過ぎた・置いていない分は起こさない（置くのは口座の回の全件の見直し）。
+            if (isinstance(publish_at, autoset_mod.Unplaced)
+                    or autoset_mod.deadline_passed(qf.front_matter, account_cfg, now)):
+                continue
+        elif now - publish_at > datetime.timedelta(days=stale_days):
             continue
         due = _due_at(qf, publish_at, account_cfg=account_cfg, bypass_pace=bypass_pace,
                       account_name=account_name)
@@ -834,6 +880,24 @@ def _timing_gate(validated, *, rejections: list, type_mismatch: list,
             needs_review.append(qf.path)
             continue
 
+        # 8d. オートセット（6.2.0）: 出し切り（出し切り日の夜の始まり）を過ぎた → もう出さない（masaru 12/1
+        # 「出さないでOK」）。承認済みのまま要確認に積み、held（`autoset_deadline_passed`）として board・morning に出す。
+        # 口座は止めない。置いていない（`autoset_unplaced`・口座の回が置く）・置き切れなかった（`autoset_tight`・
+        # 要確認）はここで言う（出し切りを先に見るので、過ぎた分は過ぎたと言う）。`stale` の数えは掛けない。
+        is_autoset = autoset_mod.is_autoset(qf.front_matter)
+        if is_autoset:
+            if autoset_mod.deadline_passed(qf.front_matter, account_cfg, now):
+                rejections.append(Rejection(qf.path, autoset_mod.DEADLINE_PASSED))
+                needs_review.append(qf.path)
+                continue
+            if isinstance(publish_at, autoset_mod.Unplaced):
+                if publish_at.overflow:
+                    rejections.append(Rejection(qf.path, autoset_mod.TIGHT))
+                    needs_review.append(qf.path)
+                else:
+                    rejections.append(Rejection(qf.path, autoset_mod.UNPLACED))
+                continue
+
         # 9. 出す目安の時刻が未来 → 出せる時刻ではない（診断には影響しない）。目安は `publish_at` に
         # 口座の `post_jitter_minutes` のずれを足した時刻（12/1・`thth/post_jitter.py`）。幅が無い口座・はてな・
         # burst の順番待ちは `publish_at` そのもの。`publish_at` も承認の照合も書き換えない。`--now`（bypass_pace）
@@ -846,7 +910,7 @@ def _timing_gate(validated, *, rejections: list, type_mismatch: list,
 
         # 10. publish_at から stale_days 超 → 時刻に依存するのでここに置くが、
         # 要確認としては出す（現行どおり）。
-        if now - publish_at > datetime.timedelta(days=stale_days):
+        if not is_autoset and now - publish_at > datetime.timedelta(days=stale_days):
             rejections.append(Rejection(qf.path, "stale"))
             needs_review.append(qf.path)
             continue

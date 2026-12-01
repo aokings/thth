@@ -26,7 +26,7 @@ TOP: dict[str, str] = {
     # §5.2 括りの中で済む（通す）
     "board": WS, "morning": WS, "observe": WS, "counts": WS, "list": WS, "unanswered": WS, "after": WS,
     "review": WS, "analytics-report": WS, "study-report": WS, "handoff-report": WS, "trends": WS,
-    "where-log": WS, "approve": WS, "approvals": WS, "revoke": WS, "withdraw": WS, "hold": WS,
+    "where-log": WS, "approve": WS, "approvals": WS, "autoset": WS, "revoke": WS, "withdraw": WS, "hold": WS,
     "repost": WS, "unrepost": WS, "comments": WS, "community": WS, "article": WS, "hatena": WS,
     "fotolife": WS, "conflict": WS, "archive": WS, "deliveries": WS, "media": WS,
     "plaza": WS, "map": WS, "report": WS, "reply-mark": WS, "scenario": WS, "link": WS, "register": WS,

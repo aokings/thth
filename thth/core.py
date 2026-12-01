@@ -980,6 +980,17 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
     # 実際には 1 本しか出ない。**これは正しい挙動**（台帳の min_interval_hours が
     # そのアカウントの間隔を決める。max_per_run は「間隔の外側でまとめて出したい
     # ときの上限」であって、間隔を上書きしない）。
+    # 6.2.0: オートセット（`publish_by`）の原稿を置く・遅れた束を置き直す（口座のロックの中・承認は通らない）。
+    # 置き方の不調で投稿の経路を壊さない（置けなければ select が `autoset_unplaced` で待たせるだけ）。
+    if not article_media.is_article_account(account_cfg):
+        try:
+            from . import autoset as autoset_mod
+            for event in autoset_mod.maintain(account_name, account_cfg,
+                                              list_queue_files(account_cfg, tree_sha=synced_sha), now=now):
+                log(f"オートセット: {event['bundle']} の {event['n']} 本を置きました（{event['why']}・"
+                    f"置き直し {event['moved']} 本・置き切れない {event['overflow']} 本）")
+        except Exception as exc:  # noqa: BLE001
+            log(f"オートセットの置き方に失敗しました（{exc.__class__.__name__}）。次の回でもう一度置きます")
     max_per_run = account_cfg.get("max_per_run", 1)
     try:
         max_per_run = int(max_per_run)
@@ -1199,6 +1210,11 @@ def _current_fingerprint(path: str, media: str,
     current_section = queuefile.extract_section(current_qf.body, media)
     try:
         cfg = _fingerprint_account_cfg(fm, media, account_cfg)
+        if approval_mod.is_autoset(fm):
+            # 6.2.0: オートセットの原稿は `thth-autoset-1`（置いた時刻は入らない）。
+            return approval_mod.compute_queue_sha(
+                fm, section=approval_mod.effective_section(current_section or "", cfg, fm.get("topic")),
+                account=fm.get("account"), media_manifest=media_mod.manifest_for(fm, cfg))
         return approval_mod.compute_approved_sha(
             section=approval_mod.effective_section(current_section or "", cfg, fm.get("topic")), account=fm.get("account"),
             reply_to=approval_mod.reply_to_for_fingerprint(fm), topic=fm.get("topic"),
@@ -1257,16 +1273,22 @@ def _mismatch_fields(path: str, media: str, expected_components: dict,
     current_section = queuefile.extract_section(current_qf.body, media)
     try:
         cfg = _fingerprint_account_cfg(fm, media, account_cfg)
-        current_components = approval_mod.compute_approved_components(
-            section=approval_mod.effective_section(current_section or "", cfg, fm.get("topic")), account=fm.get("account"),
-            reply_to=approval_mod.reply_to_for_fingerprint(fm), topic=fm.get("topic"),
-            publish_at=fm.get("publish_at"),
-            media_manifest=media_mod.manifest_for(fm,cfg),
-            **approval_mod.publish_options(fm))
+        if approval_mod.is_autoset(fm):
+            current_components = approval_mod.compute_queue_components(
+                fm, section=approval_mod.effective_section(current_section or "", cfg, fm.get("topic")),
+                account=fm.get("account"), media_manifest=media_mod.manifest_for(fm, cfg))
+        else:
+            current_components = approval_mod.compute_approved_components(
+                section=approval_mod.effective_section(current_section or "", cfg, fm.get("topic")), account=fm.get("account"),
+                reply_to=approval_mod.reply_to_for_fingerprint(fm), topic=fm.get("topic"),
+                publish_at=fm.get("publish_at"),
+                media_manifest=media_mod.manifest_for(fm,cfg),
+                **approval_mod.publish_options(fm))
     except (ValueError, TypeError, accounts_mod.AccountError):
         return ["file_unreadable"]
-    # 5 項目＋任意項目（`location_id`・`share_to_instagram`・v2.1-B）。
-    return [key for key in approval_mod.COMPARED_KEYS
+    # 5 項目＋任意項目（`location_id`・`share_to_instagram`・v2.1-B）。6.2.0: オートセットの鍵（版の語・publish_by・
+    # publish_from・gap_days）も突き合わせる（時刻つきの原稿では両方とも空なので食い違わない）。
+    return [key for key in approval_mod.COMPARED_KEYS + approval_mod.AUTOSET_COMPARED_KEYS
             if (current_components.get(key) or "") != (expected_components.get(key) or "")]
 
 
@@ -1479,6 +1501,17 @@ def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, se
     # run の始めの時刻で選ぶので、返信を出していた間・前の原稿を出していた間に期限を過ぎることがある。
     if queuefile.not_after_blocks(chosen.front_matter, _deadline_now(now)):
         return _not_after_result(account_name, state_dir, run_id, mode, chosen, now, log)
+    # 6.2.0: オートセットの出し切りも同じくもう一度見る（過ぎたら出さない・原稿は approved のまま・口座は止めない）。
+    from . import autoset as autoset_mod
+    if (autoset_mod.is_autoset(chosen.front_matter)
+            and autoset_mod.deadline_passed(chosen.front_matter, account_cfg, _deadline_now(now))):
+        msg = (f"出し切り日（publish_by {chosen.front_matter.get('publish_by')}）を過ぎたので出しません: "
+               f"{os.path.basename(chosen.path)}（原稿は approved のまま・口座は止めずに次へ進みます）")
+        log(msg)
+        _append_run(state_dir, account_name, run_id, mode, "skip", chosen.path, None, now,
+                    status="error", error=autoset_mod.DEADLINE_PASSED)
+        return ThrowResult(exit_code=0, mode=mode, action=NOT_AFTER_ACTION, message=msg,
+                           file=chosen.path, error=autoset_mod.DEADLINE_PASSED)
     # 6.1.2（設計 起こし方 §6-2）: 予約の投稿にも、出す直前に投稿の 1 日の上限と連投の柵を通す（inflight を書く前・
     # 何も送らないうちに）。当たればその原稿だけを待たせる（承認のまま・口座は止めない）。返信は返信の窓が数える。
     if not select_mod.is_reply(chosen.front_matter):
@@ -1537,16 +1570,25 @@ def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, se
     # reply_to の欄は `file:<名前>`（reply_to_file の原稿・解決した post_id は入れない・
     # 設計 3.2.0 §3）か `reply_to` の値。adapter に渡すのは解決した post_id。
     fingerprint_reply_to = approval_mod.reply_to_for_fingerprint(chosen.front_matter)
-    expected_fingerprint = approval_mod.compute_approved_sha(
-        section=effective_section, account=account_name, reply_to=fingerprint_reply_to,
-        topic=chosen.get("topic"), publish_at=chosen.get("publish_at"), media_manifest=manifest, **options)
+    if approval_mod.is_autoset(chosen.front_matter):
+        # 6.2.0: オートセットの原稿は `thth-autoset-1`（置いた時刻は入らない・select と同じ）。
+        expected_fingerprint = approval_mod.compute_queue_sha(
+            chosen.front_matter, section=effective_section, account=account_name, media_manifest=manifest)
+    else:
+        expected_fingerprint = approval_mod.compute_approved_sha(
+            section=effective_section, account=account_name, reply_to=fingerprint_reply_to,
+            topic=chosen.get("topic"), publish_at=chosen.get("publish_at"), media_manifest=manifest, **options)
     # 上と同じ 5 項目を、hash にする前の正規化済みの値のまま持っておく
     # （外部レビュー第 3 巡・持ち越し項目 C）。指紋が食い違ったときに
     # `_mismatch_fields()` へ渡して「どの項目が」違ったかを特定するため
     # （hash 自体からは個々の項目を復元できない）。
-    expected_components = approval_mod.compute_approved_components(
-        section=effective_section, account=account_name, reply_to=fingerprint_reply_to,
-        topic=chosen.get("topic"), publish_at=chosen.get("publish_at"), media_manifest=manifest, **options)
+    if approval_mod.is_autoset(chosen.front_matter):
+        expected_components = approval_mod.compute_queue_components(
+            chosen.front_matter, section=effective_section, account=account_name, media_manifest=manifest)
+    else:
+        expected_components = approval_mod.compute_approved_components(
+            section=effective_section, account=account_name, reply_to=fingerprint_reply_to,
+            topic=chosen.get("topic"), publish_at=chosen.get("publish_at"), media_manifest=manifest, **options)
     # 告知（4.0 S4 §9.4 の 2）: 指紋は置き換えの**前**の本文で固定した（上）。inflight に書く本文と
     # adapter に渡す本文は `{article_url}` を台帳の `published_url` に置き換えたもの。
     from . import announce as announce_mod
