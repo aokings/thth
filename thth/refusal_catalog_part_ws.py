@@ -220,6 +220,13 @@ ENTRIES = {
         "command": "thth --lane <レーン> hub status post --state working --doing \"…\"",
         "better": "hub の命令の一覧は hub が持っています。表に無い命令は hub が理由と通る命令を添えて断るので、その答えを読むと次の一手が分かります。",
         "doors": ("cli", "remote"), "since": "6.1.0"},
+    "approve_too_large": {
+        "kind": "refusal",
+        "why": "承認の 1 段目の答え（原稿の本文と digest）が 6 万字を超えたので、途中で切れずに渡せません。切れた答えでは 2 段目（confirm）を開けないため、渡していません。何も承認していません。",
+        "fix": "原稿の本数を分けて、1 回に承認する束を小さくしてから呼び直してください。",
+        "command": None,
+        "better": "1 回の承認を 1 週分・数十本までにしておくと、画面でも本文を読み切れます。",
+        "doors": ("mcp", "remote"), "since": "6.1.1"},
     "part_not_open": {
         "kind": "refusal",
         "why": "h2d は、鍵の道で通してよい命令の一覧（MCP の口と同じ関門）が CLI の側にまだ無いので、通り道を開いていません。何も打っていません。",
