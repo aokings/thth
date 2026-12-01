@@ -402,8 +402,9 @@ NAME_REQUIRED_MARK = ".name-required"
 # VM でも印 `.name-required` があっても、名指しの無い打ち方を今までどおり main と読む。版のあとに見落とした呼び手が
 # 出ても、版を戻さずに `touch` 1 つで逃がすための物。期限は NAME_OPTIONAL_UNTIL の版まで（版がそこに届くと
 # tests/test_ws_name_required.py が赤になり、逃がしの道ごと外すのを止めない）。2 つ目の括りを開く前に外す。
+# 12/2: ラッパの既定の main（masaru「はい、残す」）と同じく、版の数字は目安で条件は 2 つ目の括りの前。6.2.0 → 7.0.0。
 NAME_OPTIONAL_MARK = ".name-optional"
-NAME_OPTIONAL_UNTIL = "6.2.0"
+NAME_OPTIONAL_UNTIL = "7.0.0"
 WS_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _WS_CTX: contextvars.ContextVar = contextvars.ContextVar("thth_workspace", default=None)
 
