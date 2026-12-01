@@ -285,6 +285,10 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
     media = account_cfg["media"]
     repo_dir = accounts_mod.resolved_repo_dir(account_cfg)
     rows = []
+    # 6.2.0: オートセット（`publish_by`）の原稿の時刻（置いた控え・下書きは読むたびの見込み）。無ければ空。
+    from . import autoset as autoset_mod
+    auto_times = (autoset_mod.schedule_times(name, account_cfg, files, now=now)
+                  if any(autoset_mod.is_autoset(qf.front_matter) for qf in files) else {})
     for qf in files:
         fm = qf.front_matter
         if qf.malformed or fm.get("account") != name or fm.get("post_id"):
@@ -292,6 +296,11 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
         if fm.get("status") not in ("draft", "approved"):
             continue
         raw = fm.get("publish_at")
+        auto = auto_times.get(qf.path)
+        if auto is not None and not raw:
+            if auto["at"] is None:
+                continue  # 置き切れない（board の stuck・要確認に出る）
+            raw = auto["at"].isoformat()
         if not raw:
             continue
         try:
@@ -343,6 +352,12 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
             # 期限を過ぎても記録は見せる（数えの上で止めているかは `is_held()`）。
             "held_until": fm.get("held_until") or None,
             "held_reason": fm.get("held_reason") or None,
+            # 6.2.0: オートセットで置いた行（`publish_at` は置いた時刻・見込みなら `placed_at` は None）。
+            # 時刻つきの原稿には鍵ごと無い（今の読み手の形を変えない）。
+            **({"autoset": {"from": auto["from"], "by": auto["by"],
+                            "placed_at": auto["at"].isoformat() if auto["kind"] == "placed" else None,
+                            "projected": auto["kind"] == "projected", "replaced": auto["replaced"]}}
+               if auto is not None else {}),
         })
     return rows
 
@@ -776,7 +791,9 @@ def board_summary(now=None) -> dict:
             # どちらも無ければ、出たばかりの投稿が消えた知らせ（`level: yellow`・止まりではない）。
             "stuck": (incident_mod.stuck(name, state_dir) or meta_stuck.get(name)
                       or recent_gone_mod.stuck_row(name, recent_gone)
-                      or post_gate_mod.stuck_row(name, gate_held)),
+                      or post_gate_mod.stuck_row(name, gate_held)
+                      # 6.2.0: オートセットの出し切り日を過ぎた／置き切れない見込み（`level: yellow`・止まりではない）。
+                      or _autoset_stuck(name, account_cfg, files, now)),
             # 6.1.2: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
             "gate_held": gate_held,
             # 6.1.2: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。
@@ -943,6 +960,17 @@ def board_summary(now=None) -> dict:
             "meta_watch": meta_view,
             # 6.1.2: 最後の毎分の見回り（`thth tick`・`state/_tick/last.json`）。走っていなければ None。
             "tick": _tick_cell()}
+
+
+def _autoset_stuck(name, account_cfg, files, now):
+    """board の `stuck` のオートセットの行（読むだけ・読めなければ None で board を落とさない）。"""
+    from . import autoset as autoset_mod
+    if not any(autoset_mod.is_autoset(qf.front_matter) for qf in files):
+        return None
+    try:
+        return autoset_mod.stuck_row(name, account_cfg, files, now=now)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _next_wake(name):

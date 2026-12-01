@@ -295,6 +295,100 @@ def compute_approved_sha(*, section: str, account: str, reply_to: str | None,
 COMPARED_KEYS = _COMPONENT_ORDER + _OPTION_ORDER
 
 
+# --- オートセット（`publish_by`）の承認の指紋（6.2.0・設計 オートセット §2-2・§3-1） ------------------
+#
+# **v1（`compute_approved_sha()`）には触れない。** 先頭に版の語 `thth-autoset-1` を置いた別の入力列で、
+# `publish_at` の代わりに `publish_by`（出し切り日）・`publish_from`（置き始め・無ければ空）・`gap_days`
+# （無ければ空）を入れる。**THTH が置いた日と時刻は入れない**——置き直しても指紋は変わらず、承認し直しは
+# 要らない（スレッド連投の `frozen` を外したのと同じ考え）。口座の設定（揺らぎ・夜・間隔・上限）と置き方の
+# 算法の版も入れない（算法を直すたびに承認済みが止まるのを避ける・算法の版は置いた控えに残す）。
+# `FINGERPRINT_VERSION` は上げない（はてなと同じやり方・今の承認済みは 1 本も変わらない）。並びや正規化を
+# 変えるときは版の語を `-2` に上げ、`fingerprint_golden.GOLDEN["autoset"]` に新しい版の行を足す。
+AUTOSET_VERSION = "thth-autoset-1"
+AUTOSET_KEYS = ("publish_by", "publish_from", "gap_days")
+_AUTOSET_ORDER = ("version", "body", "account", "reply_to", "topic") + AUTOSET_KEYS
+# `_mismatch_fields()` が v1 の鍵に足して突き合わせる鍵（v1 の原稿では両方とも空なので食い違わない）。
+AUTOSET_COMPARED_KEYS = ("version",) + AUTOSET_KEYS
+
+
+def is_autoset(fm) -> bool:
+    """原稿がオートセット（`publish_by` を書いた）か。値が空なら違う。"""
+    raw = (fm or {}).get("publish_by")
+    return raw is not None and bool(str(raw).strip())
+
+
+def _autoset_text(value) -> str:
+    """`publish_by`・`publish_from`・`gap_days` の指紋の値（前後の空白だけ落とす・無ければ空）。
+
+    形の検査はしない（読めない値でも指紋は取れる・lint と select が別に断る）。"""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def compute_autoset_components(*, section: str, account: str, reply_to: str | None,
+                               topic: str | None, publish_by, publish_from=None, gap_days=None,
+                               location_id: str | None = None, share_to_instagram=False,
+                               media_sources=None, media_manifest=None,
+                               community_id: str | None = None, announces: str | None = None,
+                               not_after=None, urgent: bool = False) -> dict:
+    """`thth-autoset-1` の項目ごとの正規化した値（`compute_approved_components()` の写し・publish_at 抜き）。"""
+    out = {
+        "version": AUTOSET_VERSION,
+        "body": (section or "").strip(),
+        "account": (account or "").strip(),
+        "reply_to": (reply_to or "").strip(),
+        "topic": queuefile.normalize_topic(topic) or "",
+        "publish_by": _autoset_text(publish_by),
+        "publish_from": _autoset_text(publish_from),
+        "gap_days": _autoset_text(gap_days),
+    }
+    out.update(_option_components(location_id, share_to_instagram, community_id, announces, not_after, urgent))
+    from . import media as media_mod
+    component = media_mod.fingerprint_component(media_sources)
+    if component:
+        out["media_sources"] = component
+    prepared = media_mod.prepared_component(media_manifest)
+    if prepared:
+        out["media_manifest"] = prepared
+    return out
+
+
+def compute_autoset_sha(**kwargs) -> str:
+    """オートセットの原稿の `approved_sha`。8 項目をこの順で `\\x1f` 区切りにし、任意項目を v1 と同じ決まりで足す。"""
+    components = compute_autoset_components(**kwargs)
+    parts = [components[key] for key in _AUTOSET_ORDER] + _option_parts(components)
+    return hashlib.sha256(_SEP.join(parts).encode("utf-8")).hexdigest()
+
+
+def autoset_fields(fm) -> dict:
+    """front-matter から `compute_autoset_*` に渡す 3 つ（`publish_by`・`publish_from`・`gap_days`）。"""
+    fm = fm or {}
+    return {key: fm.get(key) for key in AUTOSET_KEYS}
+
+
+def compute_queue_sha(fm, *, section: str, account: str, publish_at=None, media_manifest=None) -> str:
+    """原稿の種類（時刻つき・オートセット）に合わせた指紋。時刻つきは `compute_approved_sha()` そのもの。
+
+    `section` は公開する本文（`effective_section()` のあと）。`publish_at` を渡さなければ front-matter の値。"""
+    common = dict(section=section, account=account, reply_to=reply_to_for_fingerprint(fm),
+                  topic=(fm or {}).get("topic"), media_manifest=media_manifest, **publish_options(fm))
+    if is_autoset(fm):
+        return compute_autoset_sha(**common, **autoset_fields(fm))
+    return compute_approved_sha(publish_at=(fm or {}).get("publish_at") if publish_at is None else publish_at,
+                                **common)
+
+
+def compute_queue_components(fm, *, section: str, account: str, publish_at=None, media_manifest=None) -> dict:
+    """`compute_queue_sha()` の前の、項目ごとの値（`core._mismatch_fields()` が突き合わせる）。"""
+    common = dict(section=section, account=account, reply_to=reply_to_for_fingerprint(fm),
+                  topic=(fm or {}).get("topic"), media_manifest=media_manifest, **publish_options(fm))
+    if is_autoset(fm):
+        return compute_autoset_components(**common, **autoset_fields(fm))
+    return compute_approved_components(
+        publish_at=(fm or {}).get("publish_at") if publish_at is None else publish_at, **common)
+
+
 # `thth approve` の二段確認で使う digest の桁数（`approved_sha` の先頭から取る）。
 # `thth send` の digest と同じ 12 桁にそろえる（手順を 1 つにする）。
 APPROVE_DIGEST_LENGTH = 12

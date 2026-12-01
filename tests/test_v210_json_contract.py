@@ -176,6 +176,8 @@ COMMANDS += ['hold']
 COMMANDS += ['admin ws list', 'admin ws show', 'admin ws add', 'admin ws media add']
 # 11/27: monban の家の係の表を書くための種類の一覧（値は出さない）。
 COMMANDS += ['secret kinds']
+# 6.2.0: オートセットの束の見え方と置き直し（`thth autoset <口座> [--replace] --json`）。
+COMMANDS += ['autoset']
 
 
 def test_json_table_covers_every_parser():

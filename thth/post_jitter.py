@@ -84,6 +84,9 @@ def applies(front_matter, account_cfg) -> bool:
     # 出さない期限（`not_after`）のある原稿は、正のずれで一度も出ないまま期限が来うる（監査 6.1.1 の危ない 2）。
     if fm.get("not_after") not in (None, ""):
         return False
+    # オートセット（6.2.0・`publish_by`）の原稿は、時刻を THTH が置いた（もう散らしてある）ので重ねて揺らさない。
+    if fm.get("publish_by") not in (None, ""):
+        return False
     return True
 
 

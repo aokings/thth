@@ -100,6 +100,7 @@ All subcommands `thth --help` lists, one line each:
 
 - `send` — post one text now (`--reply-to` for a reply); on an invited account it goes through thth.me
 - `schedule` — schedule a post, or list what is due in date order
+- `autoset` — show how THTH spread the posts written with `publish_by` (deadline), or re-place them with `--replace`
 - `posts` — list your own recent posts
 - `retract` — delete a published post (two-step confirmation on a local ledger; the record is kept)
 - `edit` — correct the text of a post THTH published (two-step confirmation; Facebook only; the previous text stays in the record)

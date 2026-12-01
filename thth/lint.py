@@ -74,6 +74,10 @@ _REASON_TABLE = (
     *((code + ": ", code) for code in queuefile.REPLY_TO_FILE_MESSAGES),
     # 投稿の目的（設計 3.6.0 §A1）。4 語の固定・承認の指紋には入らない。
     ("goal_invalid: ", "goal_invalid"),
+    # 6.2.0: オートセット（`publish_by`）。lint の 1 行は符丁そのもので始まる。
+    *((code + ": ", code) for code in (
+        "autoset_and_publish_at", "autoset_by_invalid", "autoset_gap_invalid", "autoset_jitter_off",
+        "autoset_not_for_hatena", "autoset_bundle_unsupported")),
     # はてなブックマークの札のファイル（設計 S4 §22）。
     ("bookmark_tag_too_long: ", "bookmark_tag_too_long"),
     # はてなブログの配信原稿（設計 4.0 S1 §3.5）。lint の 1 行は符丁そのもので始まる。
@@ -228,6 +232,11 @@ def lint_file(path: str) -> list:
         # 4.5.6: 出さない期限を過ぎていれば警告（形の誤りは `bundle.check()` が言う）。
         notes.extend(note for note in not_after_notes(b.front_matter) if is_warning(note))
         notes.extend(urgent_errors(b.front_matter, where="連投（thth: 2）"))
+        from . import autoset as autoset_mod
+        if autoset_mod.touches(b.front_matter):
+            # 6.2.0: スレッド連投はオートセットの 1 版目の外（§8-2 の 3）。
+            notes.append(f"{autoset_mod.BUNDLE_UNSUPPORTED}: "
+                         "スレッド連投（thth: 2）ではオートセットを使えません（publish_at と continue_until で書きます）")
         # **目的は lint と承認の入口でだけ見る**（設計 3.6.0 §A1）。`bundle.check()` は
         # 公開の経路からも呼ばれる——目的は札なので、承認のあとの書き換えで公開を
         # 止めない（書き換えは実行記録に「目的の変更」として残る）。
@@ -277,7 +286,11 @@ def lint_file(path: str) -> list:
         errors.append("account: account が無い")
 
     publish_at = fm.get("publish_at")
-    if not publish_at:
+    from . import autoset as autoset_mod
+    if autoset_mod.touches(fm):
+        # 6.2.0: オートセット（`publish_by`・時刻は THTH が置く）。publish_at の検査の代わり（両方あれば断る）。
+        errors.extend(autoset_mod.lint_errors(fm, _account_cfg_or_none(account_name)))
+    elif not publish_at:
         errors.append("publish_at: publish_at が無い")
     elif "+09:00" not in publish_at:
         errors.append("publish_at: +09:00 が無い")

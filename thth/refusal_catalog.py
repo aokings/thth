@@ -49,7 +49,8 @@ from . import (refusal_catalog_part1, refusal_catalog_part2, refusal_catalog_par
                refusal_catalog_part5, refusal_catalog_part6, refusal_catalog_part7, refusal_catalog_part8,
                refusal_catalog_part9, refusal_catalog_part10, refusal_catalog_part_gbp,
                refusal_catalog_part_link, refusal_catalog_part_pos, refusal_catalog_part_review,
-               refusal_catalog_part_secret, refusal_catalog_part_wp, refusal_catalog_part_ws)
+               refusal_catalog_part_secret, refusal_catalog_part_wp, refusal_catalog_part_ws,
+               refusal_catalog_part_autoset)
 
 # 項目を書いた部（1〜3: 設計 §1 の 8 つの口・集合・JSON の欄・説明の辞書。4〜5: 広告の口 OpsRefused と
 # 認可の口 FlowError。6: Worker の口。7: Google 広告の口。8: Search Console の口。9: 店を読む口。10: 台帳の機械。
@@ -59,7 +60,9 @@ PARTS = (refusal_catalog_part1, refusal_catalog_part2, refusal_catalog_part3, re
          refusal_catalog_part5, refusal_catalog_part6, refusal_catalog_part7, refusal_catalog_part8,
          refusal_catalog_part9, refusal_catalog_part10, refusal_catalog_part_gbp, refusal_catalog_part_link,
          refusal_catalog_part_pos, refusal_catalog_part_wp, refusal_catalog_part_review,
-         refusal_catalog_part_secret, refusal_catalog_part_ws)
+         refusal_catalog_part_secret, refusal_catalog_part_ws,
+         # autoset: オートセット（`publish_by`・6.2.0）。
+         refusal_catalog_part_autoset)
 
 LANG = "ja"
 INITIAL_SINCE = "5.10.0"

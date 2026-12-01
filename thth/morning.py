@@ -811,7 +811,9 @@ def _held_rows(name, cfg, now):
     rows = core.held_items_for_account(name, cfg, now=now)
     items = [{"file": row["file"], "reason": row["reason"], "category": row["category"],
               "publish_at": row["publish_at"], "due": row["due"],
-              "elapsed_hours": row["elapsed_hours"]} for row in rows]
+              "elapsed_hours": row["elapsed_hours"],
+              # 6.2.0: オートセットの原稿は出し切り日と延ばし方（無い行には鍵ごと無い）。
+              **{key: row[key] for key in ("publish_by", "fix") if row.get(key)}} for row in rows]
     return {"n": len(items), "n_due": sum(1 for row in items if row["due"]),
             "limit": OVERDUE_LIMIT, "items": items[:OVERDUE_LIMIT],
             "basis": "approved_needs_review_excluding_waiting"}
@@ -1932,6 +1934,12 @@ def _render_today(account, node, out) -> None:
         for row in items:
             when = (f"{row['elapsed_hours']}h 超過" if row["elapsed_hours"] is not None
                     else "時刻前" if not row["due"] else "時刻不明")
+            if row.get("publish_by"):
+                # 6.2.0: オートセットの原稿（予定の時刻は THTH が置く・出し切り日と延ばし方を言う）。
+                out(f"    出られない: {row['file']}（{row['reason']}・出し切り日 {row['publish_by']}）")
+                if row.get("fix"):
+                    out(f"      延ばし方: {row['fix']}")
+                continue
             out(f"    出られない: {row['file']}（{row['reason']}・予定 {row['publish_at'] or '—'}"
                 f"・{when}）")
         if value["n"] > len(items):

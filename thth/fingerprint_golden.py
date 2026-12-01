@@ -112,6 +112,14 @@ GOLDEN = {
             "bookmark_add_external": "df42d7898bcb25fe",
         },
     },
+    # 6.2.0: オートセット（`thth-autoset-1`）。v1・束・はてなの行は 1 つも変わっていない（足しただけ）。
+    "autoset": {
+        1: {
+            "autoset_plain": "ca2e4ba03741d91f",
+            "autoset_from_gap": "41cafb53ff6a2aaf",
+            "autoset_options": "c4d67e92090d2f58",
+        },
+    },
     # 5.16.0: WordPress の記事（`thth-wp-entry-1`）。はてなの `thth-hatena-entry-1` とは別の版の語。
     "wp_entry": {
         1: {
@@ -164,6 +172,19 @@ HATENA_CASES = {
             "op": "update", "entry_id": "42", "base_readback_sha": "e" * 64, "title": "見本の題（直し）",
             "categories": [], "body": "<p>直した本文。</p>", "article": "golden/2026-11-wp", "form": "full",
             "status": "keep", "publish_at": "2026-11-21T08:00:00+09:00"}},
+    ),
+    # 6.2.0: オートセット（`thth-autoset-1`・設計 オートセット §3-1）。`publish_at` の代わりに期間。置いた時刻は入らない。
+    "autoset": (
+        {"name": "autoset_plain", "args": {
+            "section": "本文です。", "account": "golden-threads", "reply_to": None, "topic": None,
+            "publish_by": "2026-12-14"}},
+        {"name": "autoset_from_gap", "args": {
+            "section": "答えです。", "account": "golden-threads", "reply_to": "file:q.md", "topic": "染め",
+            "publish_by": " 2026-12-14 ", "publish_from": "2026-12-08", "gap_days": "1"}},
+        {"name": "autoset_options", "args": {
+            "section": "場所つき。", "account": "golden-threads", "reply_to": None, "topic": None,
+            "publish_by": "2026-12-14", "location_id": "123456", "share_to_instagram": True,
+            "not_after": "2026-12-15T10:00:00+09:00"}},
     ),
     "hatena_bookmark": (
         {"name": "bookmark_add", "args": {
@@ -223,10 +244,13 @@ def drift() -> list:
 
 _HATENA_VERSION_WORD = {"hatena_entry": "HATENA_ENTRY_VERSION",
                         "hatena_bookmark": "HATENA_BOOKMARK_VERSION",
-                        "wp_entry": "WP_ENTRY_VERSION"}
+                        "wp_entry": "WP_ENTRY_VERSION",
+                        # 6.2.0: オートセット（はてなと同じく版の語の末尾の数が golden の鍵）。
+                        "autoset": "AUTOSET_VERSION"}
 _HATENA_COMPUTE = {"hatena_entry": "compute_hatena_entry_sha",
                    "hatena_bookmark": "compute_hatena_bookmark_sha",
-                   "wp_entry": "compute_wp_entry_sha"}
+                   "wp_entry": "compute_wp_entry_sha",
+                   "autoset": "compute_autoset_sha"}
 
 
 def hatena_version(kind: str) -> int:
