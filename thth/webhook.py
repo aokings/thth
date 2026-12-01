@@ -340,7 +340,10 @@ def _pull(fd, now) -> dict:
                 else:
                     by_account.setdefault(name, []).append(row)
             for name, items in by_account.items():
-                _store(name, items, now)
+                if _store(name, items, now):
+                    # 6.2.0: 新しい行を落とした口座に起こし札（見回りが次の分を待たずに台帳へ写す）。
+                    from . import wake
+                    wake.put(name, wake.WEBHOOK)
                 routed[name] = routed.get(name, 0) + len(items)
             for i in range(0, len(keys), ACK_MAX):
                 result = relay.signed_request("webhook", "meta", "ack", {"keys": keys[i:i + ACK_MAX]})

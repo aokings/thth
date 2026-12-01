@@ -6,8 +6,8 @@
 置く所は少なく保つ（入口を増やしても札を置き忘れない・ロックを core に置いたのと同じ考え）:
 
 - 常駐（`thth worker`）が Webhook の行を口座に落としたとき（`webhook`）
-- 管理している repo に commit したとき（`writeback.commit_local`・`write`）。承認・予約・猶予・返信の順番待ちは
-  みなこの道を通る
+- 承認の台帳を書いたとき（`approval_ledger.record`・`write`）。承認・取り消し・thth.me の予約と猶予はみなここを通る
+- 管理している repo に commit したとき（`writeback.commit_local`・`write`）。原稿を置く・返信の順番待ちはこの道
 - 止めた口座を戻したとき（`guard.resume`・`publish_hold.clear`・`resume`）
 
 **口座の回の中では置かない**（`suppressed()`）。回が自分で書いた commit で自分や同じ repo の口座を起こし直さない

@@ -149,6 +149,9 @@ def release(account, *, by, via="cli") -> bool:
                          via=via if via in ("cli", "http") else "cli", diff={"publish_held": [True, False]})
     except Exception:
         pass
+    # 6.2.0: 戻した口座を見回りがすぐ起こす。
+    from . import wake
+    wake.put(account, wake.RESUME)
     return True
 
 
