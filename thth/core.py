@@ -668,6 +668,22 @@ def due_replies_lines(results) -> list:
     return lines
 
 
+def _now_note(rej, files, account_name: str, bypass_pace: bool) -> dict:
+    """`thth throw --now` でオートセットの原稿が `future` で落ちたときの添え書き（監査 6.2.0 の軽い 12）。"""
+    if not bypass_pace or rej.reason != "future":
+        return {}
+    from . import autoset as autoset_mod
+    qf = next((one for one in files if one.path == rej.file), None)
+    if qf is None or not autoset_mod.is_autoset(qf.front_matter):
+        return {}
+    at = autoset_mod.placement(autoset_mod.load(account_name), qf)
+    when = jst.iso(at)[:16] if isinstance(at, datetime.datetime) else "置いた時刻"
+    return {"note": (f"オートセットの原稿は、THTH が置いた時刻（{when}）より前には --now でも出しません"
+                     "（--now が外すのは夜と最短の間隔だけ）。今すぐ出すなら publish_by を publish_at に書き換えて"
+                     f"承認し直します。置き直すなら thth autoset {account_name} --replace。"
+                     "より良くするには: 早く出したい原稿は名前を束の前のほうにすると、早い日に置かれます")}
+
+
 def _append_run(state_dir: str, account_name: str, run_id: str, mode: str, action: str,
                  file: str | None, post_id: str | None, now, *, status: str, error: str | None,
                  topic: str | None = None, mismatch_fields: list | None = None,
@@ -1120,7 +1136,8 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
                 # C）。account_mismatch は他アカウントのファイル由来のノイズなので
                 # 除く（report.py の queue_summary と同じ流儀）。
                 rejections = [
-                    {"file": os.path.basename(rej.file), "reason": rej.reason}
+                    {"file": os.path.basename(rej.file), "reason": rej.reason,
+                     **_now_note(rej, files, account_name, bypass_pace)}
                     for rej in result.rejections if rej.reason != "account_mismatch"
                 ]
                 return ThrowResult(exit_code=0, mode=mode, action="none", message=msg,

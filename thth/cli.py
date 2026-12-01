@@ -2359,6 +2359,19 @@ def cmd_revoke(args) -> int:
     return 1 if refused else 0
 
 
+def _autoset_account_refusal(problem: str, account: str) -> str:
+    """`thth autoset <口座> --replace` を受けられない口座の断り（なぜ・通る直し方・より良く・監査 6.2.0 の軽い 12）。"""
+    from . import autoset as autoset_mod
+    if problem == autoset_mod.NOT_FOR_HATENA:
+        return (f"{problem}: {account} ははてなブログの口座なので、オートセットを置きません（記事は時刻を決めて出す）。\n"
+                "通る直し方: 記事の原稿は publish_by を外して publish_at で時刻を書き、thth approve で承認します。\n"
+                "より良くするには: 記事の告知を SNS の口座に書くと、告知の側はオートセットで日を散らせます。")
+    return (f"{problem}: {account} は揺らぎがオフ（post_jitter_minutes が 0）なので、THTH は時刻を置きません。\n"
+            f"通る直し方: 揺らぎをオンにするなら thth account set {account} post_jitter_minutes 25 --by <名前>。"
+            "時刻を決めて出すなら原稿の publish_by を publish_at に書き換えて承認し直します。\n"
+            "より良くするには: 揺らぎをオンにすると、時刻つきの原稿も毎回同じ分に並ばなくなります。")
+
+
 def cmd_autoset(args) -> int:
     """`thth autoset <口座> [--replace] [--json]`（6.2.0・設計 オートセット §6-3）。
 
@@ -2376,8 +2389,7 @@ def cmd_autoset(args) -> int:
     events = []
     if args.replace:
         if problem is not None:
-            print(f"{problem}: この口座ではオートセットを置けません（thth lint の行と同じ理由）。"
-                  "揺らぎをオンにするなら thth account set <口座> post_jitter_minutes 25 --by <名前>", file=sys.stderr)
+            print(_autoset_account_refusal(problem, args.account), file=sys.stderr)
             return 1
         # ロックの順は run と同じ（repo → 口座）。
         repo_dir = cfg.get("repo_dir")
@@ -2408,7 +2420,7 @@ def cmd_autoset(args) -> int:
                      "stuck": stuck})
         return 0
     if problem is not None:
-        print(f"{problem}: この口座ではオートセットを置きません（揺らぎがオフ・はてな）。")
+        print(_autoset_account_refusal(problem, args.account))
     if args.replace:
         for event in events:
             print(f"置き直しました: {event['bundle']} の {event['n']} 本（動いた {event['moved']} 本・"
@@ -4502,6 +4514,8 @@ def cmd_throw(args) -> int:
         # いままでは「出すものが無い」とだけ出て、何を直せば出るのか分からなかった）。
         for rej in result.rejections:
             print(f"  いま出ない: {rej['file']} — {rej['reason']}")
+            if rej.get("note"):
+                print(f"    {rej['note']}")
     return result.exit_code
 
 

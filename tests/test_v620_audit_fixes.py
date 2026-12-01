@@ -279,3 +279,40 @@ def test_軽い5_承認から30分たっても置いていなければboardのst
     # 置けたら消える。止められている原稿（not_after 切れ）は枠を取らないが、置いていないとは言わない。
     autoset.maintain(ACCOUNT, cfg, files, now=NOW)
     assert autoset.stuck_row(ACCOUNT, cfg, files, now=NOW) is None
+
+
+# ================================================================== 軽い 12. 前向きな断りの抜け
+
+def _three_parts(text):
+    return "通る直し方" in text and "より良く" in text
+
+
+def test_軽い12_replaceの断りははてなに揺らぎを言わずどちらもなぜと直し方とより良くがある():
+    from thth import cli
+    hatena = cli._autoset_account_refusal(autoset.NOT_FOR_HATENA, "x-hatena")
+    assert "はてな" in hatena and "post_jitter" not in hatena and "揺らぎをオン" not in hatena
+    assert _three_parts(hatena)
+    jitter = cli._autoset_account_refusal(autoset.JITTER_OFF, "x-threads")
+    assert "post_jitter_minutes 25" in jitter and _three_parts(jitter)
+
+
+def test_軽い12_出し切り日はもう過ぎていますにより良くがある(acct2):
+    path = _write(acct2["queue_dir"], "w6-01.md", by="2026-09-08", status="draft")
+    view = autoset.preview([(path, queuefile.parse(path).front_matter)], account=ACCOUNT, account_cfg=_cfg(2),
+                           files=_files(acct2["queue_dir"]), now=NOW)
+    assert view["problem"] == autoset.BY_INVALID
+    assert "もう過ぎています" in view["text"] and "なぜ" in view["text"] and _three_parts(view["text"])
+
+
+def test_軽い12_nowで置いた時刻の前はfutureだけでなく添え書きを出す(acct2, capsys):
+    from thth import cli
+    _write(acct2["queue_dir"], "w6-01.md", by="2026-09-16")
+    result = core.throw_once(ACCOUNT, bypass_pace=True, now=NOW)
+    assert result.action == "none", result
+    rej = [r for r in result.rejections if r["file"] == "w6-01.md"]
+    assert rej and rej[0]["reason"] == "future" and "--now でも出しません" in rej[0]["note"], result.rejections
+    assert "今すぐ出すなら" in rej[0]["note"] and "より良く" in rej[0]["note"]
+    # 人向けの出力にも出る。
+    rc = cli.main(["throw", ACCOUNT, "--now"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "--now でも出しません" in out, out

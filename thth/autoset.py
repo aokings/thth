@@ -1010,8 +1010,10 @@ def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now
            "per_day": {}, "times": {}, "problem": None, "fix_by": None, "better_by": None}
     if now >= deadline:
         out["problem"] = BY_INVALID
-        out["text"] = (f"{BY_INVALID}: 出し切り日 {spec.by.isoformat()} はもう過ぎています（"
-                       f"{queue_minute(deadline)} まで）。延ばすなら publish_by を今日より後の日付に書き換えてください")
+        out["text"] = (f"{BY_INVALID}: 出し切り日 {spec.by.isoformat()} はもう過ぎています（{queue_minute(deadline)} まで）。\n"
+                       "なぜ: 承認は「その日まで」の約束なので、過ぎた期間では 1 本も置けません。\n"
+                       "通る直し方: publish_by を今日より後の日付に書き換えて、もう一度 thth approve を打ちます。\n"
+                       "より良くするには: 口座が止まる日を見込んで 1〜2 日の余りを持たせると、残りの日に置き直せます。")
         return out
     found = plan(items, account=account, account_cfg=account_cfg, start=start, deadline=deadline,
                  occupied=occupied, day_counts=day_counts, avoid=avoid, anchors=anchors)
