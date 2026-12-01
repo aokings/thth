@@ -183,7 +183,10 @@ def compact(payload, command: str, budget: int = BUDGET):
 # 予約の一覧の行で残す欄（画面と AI が「いつ・どの口座・何が止まっているか」を読む欄）。
 SCHEDULE_KEYS = ("account", "file", "path", "publish_at", "status", "topic", "head", "past", "expired", "urgent",
                  "held_until", "held_reason", "waiting_for", "queued_for", "not_after", "reply_to_unresolved",
-                 "post_at_estimate")
+                 "post_at_estimate",
+                 # 6.2.0（監査 6.2.0 の軽い 7）: オートセットの行（期間・置いた時刻か見込みか）。無いと見込みが決まった時刻と
+                 # 同じ顔で出る。時刻つきの原稿には鍵ごと無い。
+                 "autoset")
 HEAD_MAX = 60
 
 

@@ -389,3 +389,26 @@ def test_軽い9_ラッパの既定のmainが残っていれば2つ目の括り�
     rc = cli.main(["admin", "ws", "add", "garden", "--lead", "gamma", "--json"])
     capsys.readouterr()
     assert rc == 0 and (ws_root / "ws" / "garden").is_dir()
+
+
+# ================================================================== 軽い 7・11（余力の分）
+
+def test_軽い7_MCPの小さな形がautosetの行を落とさない():
+    from thth import remote_reads
+    row = {"account": ACCOUNT, "file": "w6-01.md", "publish_at": "2026-09-10T10:12:00+09:00", "status": "approved",
+           "head": "本文", "autoset": {"from": None, "by": "2026-09-16", "placed_at": None, "projected": True,
+                                         "replaced": 0}}
+    out = remote_reads.compact_schedule([row, dict(row, file="fixed.md", autoset=None)])
+    assert out["items"][0]["autoset"]["projected"] is True and "autoset" not in out["items"][1]
+
+
+def test_軽い11_口座の回は原稿を置くのと選ぶのとで2回読まない(acct2, monkeypatch):
+    _write(acct2["queue_dir"], "w6-01.md", by="2026-09-16")
+    calls = []
+    real = core.list_queue_files
+    monkeypatch.setattr(core, "list_queue_files", lambda *a, **k: calls.append(1) or real(*a, **k))
+    result = core.throw_once(ACCOUNT, now=NOW)
+    assert result.action == "none"
+    assert len(calls) == 1, calls
+    # 置いてはいる（読んだ並びで maintain した）。
+    assert autoset.load(ACCOUNT)["items"]

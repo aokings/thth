@@ -1025,11 +1025,16 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
     # ときの上限」であって、間隔を上書きしない）。
     # 6.2.0: オートセット（`publish_by`）の原稿を置く・遅れた束を置き直す（口座のロックの中・承認は通らない）。
     # 置き方の不調で投稿の経路を壊さない（置けなければ select が `autoset_unplaced` で待たせるだけ）。
+    # 監査 6.2.0 の軽い 11: 置くのに読んだ並びを、下のループの 1 周目にそのまま使う（原稿を 2 回読まない・
+    # maintain は原稿を書き換えない）。オートセットの原稿が無ければ maintain を呼ばない。
+    prefetched = None
     if not article_media.is_article_account(account_cfg):
         try:
             from . import autoset as autoset_mod
-            for event in autoset_mod.maintain(account_name, account_cfg,
-                                              list_queue_files(account_cfg, tree_sha=synced_sha), now=now):
+            prefetched = list_queue_files(account_cfg, tree_sha=synced_sha)
+            has_autoset = any(not qf.malformed and autoset_mod.touches(qf.front_matter) for qf in prefetched)
+            for event in (autoset_mod.maintain(account_name, account_cfg, prefetched, now=now)
+                          if has_autoset else []):
                 log(f"オートセット: {event['bundle']} の {event['n']} 本を置きました（{event['why']}・"
                     f"置き直し {event['moved']} 本・置き切れない {event['overflow']} 本）")
         except Exception as exc:  # noqa: BLE001
@@ -1092,7 +1097,8 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
         # 照合先は**この run が同期を確認した OID に固定する**（外部レビュー第 5 巡
         # P1）。ループの 2 周目以降も同じ OID を使う——書き戻しで HEAD が進んでも、
         # 「この run が確かめた状態」を動かさないため。
-        files = list_queue_files(account_cfg, tree_sha=synced_sha)
+        files, prefetched = (prefetched, None) if prefetched is not None else (
+            list_queue_files(account_cfg, tree_sha=synced_sha), None)
         last_at = last_post_at(files, account_name)
         if run_last_post_at is not None:
             # この run の中で自分が投げた分は disk の実測 posted_at より優先する
