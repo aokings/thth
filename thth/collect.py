@@ -12,8 +12,10 @@
 返さない。3 日後に初めて読んでも 24 時間後の値は**永久に復元できない**。差が
 いちばん出る初速がそこにあるので、**出た瞬間から取り始める**しかない。
 
-採取の刻み（`AGE_MARKS_HOURS`）を投稿からの経過時間で置き、`thth run`（10 分刻み）
-のたびに「まだ記録していない刻みを跨いだか」だけを見る。跨いでいれば 1 回読んで
+採取の刻み（`AGE_MARKS_HOURS`）を投稿からの経過時間で置き、口座の回（`thth run`）が
+「まだ記録していない刻みを跨いだか」だけを見る。6.2.0 から、回は次の刻みの時刻（`next_at`・
+`state/<口座>/next.json` の `collect_at`）を控え、毎分の見回り（`thth tick`）がその分に起こす
+（「出て 1 時間の数」が 60〜62 分に読まれる・10 分おきの全件の見直しは保険で残す）。跨いでいれば 1 回読んで
 1 行足す。**追記のみ・冪等**（同じ刻みを二度書かない）。
 
 指標の対象窓は刻みから ceil(max(AGE_MARKS_HOURS)*1.25/24) 日（現在38日）を導く。
@@ -62,6 +64,9 @@ from .adapters import base as adapter_base
 # 投稿からの経過時間の刻み（時間）。**比較の単位はここ。**
 # 初速（1h・6h）と、落ち着いたあと（24h・72h・7d）。
 AGE_MARKS_HOURS = [1, 6, 24, 72, 168, 720]
+# 口座の回のわけ（6.2.0）: 全部（刻み・取り直し・言及・日次・Webhook）／Webhook で届いた分だけ台帳に写す。
+MODE_FULL = "full"
+MODE_WEBHOOK = "webhook"
 # Replies retain their existing five marks and configurable collection window.
 REPLY_MARKS_HOURS = [1, 6, 24, 72, 168]
 # Webhook（Meta 計画 段 6）でコメントが届いている口座の巡回の刻み。届いた分は台帳に写るので、
@@ -738,11 +743,86 @@ from . import leave_gate
 
 
 @leave_gate.leased
-def collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
-    """1 アカウントぶんの採取（4.5.0: 間は X の全期間の読み取りを断る印を立てる）。"""
+def collect_once(account_name: str, *, adapter, now=None, log=print, mode: str = MODE_FULL) -> dict:
+    """1 アカウントぶんの採取（4.5.0: 間は X の全期間の読み取りを断る印を立てる）。
+
+    `mode=MODE_WEBHOOK`（6.2.0・起こし札 `webhook` の回）は、Webhook で届いた分を台帳に写す段
+    （返信・Threads の `delete`）だけを走らせる。刻み・取り直し・言及・日次は数字の時刻か全件の見直しの回。"""
     from . import x_archive
     with x_archive.unattended():
+        if mode == MODE_WEBHOOK:
+            return _collect_webhook_only(account_name, adapter=adapter, now=now, log=log)
         return _collect_once(account_name, adapter=adapter, now=now, log=log)
+
+
+def _collect_webhook_only(account_name: str, *, adapter, now=None, log=print) -> dict:
+    """Webhook で届いた分だけを写す（`collect_once` の `MODE_WEBHOOK`）。"""
+    now = now if now is not None else jst.now_jst()
+    account_cfg = accounts_mod.load_account(account_name)
+    from . import leave_gate
+    adapter = leave_gate.bind(adapter, account_cfg)
+    dirs = accounts_mod.data_dirs(account_cfg, account_name)
+    errors: list = []
+    owned = _owned_once(account_name, account_cfg)
+    touched = _collect_webhook_replies(adapter, dirs["replies"], owned, now=now, errors=errors, log=log)
+    _note_webhook_deletes(account_name, account_cfg, now=now, log=log)
+    return {"touched": sorted(set(touched)), "posts": 0, "errors": errors, "inbox": None,
+            "follow": None, "next_at": None}
+
+
+def _note_webhook_deletes(account_name: str, account_cfg: dict, *, now, log) -> list:
+    """Threads の Webhook の `delete`（自分の投稿が消えた）を、出て間もない投稿の消えた記録に写す（6.2.0・L10）。
+
+    自分の投稿（`sent/` に記録がある）で、取り下げの記録が無く、出て `recent_gone.RECENT_HOURS` の内のものだけ。
+    同じ投稿は 1 回だけ（`recent_gone.note` が既知の id を触らない）。数字の刻みで気づく今の道は正のまま残す
+    （媒体が消したときにも `delete` が届くかは公式の頁に書かれていない・設計 §5-6）。新しく記録した id を返す。
+    """
+    if account_cfg.get("media") != "threads":
+        return []
+    from . import sent as sent_mod
+    from . import webhook as webhook_mod
+    try:
+        rows = webhook_mod.rows_for(account_name)
+    except Exception:  # noqa: BLE001 — 記録が読めなくても回の他は続ける
+        return []
+    keep = now - datetime.timedelta(days=recent_gone_mod.SHOW_DAYS)
+    deleted = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("field") != "delete":
+            continue
+        value = row.get("value") if isinstance(row.get("value"), dict) else {}
+        pid = value.get("id")
+        received = jst.parse(row.get("received_at")) if isinstance(row.get("received_at"), str) else None
+        if isinstance(pid, str) and pid and (received is None or received >= keep):
+            deleted.add(pid)
+    if not deleted:
+        return []
+    state_dir = accounts_mod.state_dir_for(account_name)
+    candidates = []
+    for record in sent_mod.records(state_dir):
+        pid = str(record.get("post_id") or "")
+        if pid not in deleted or record.get("retracted_at") or record.get("reply_to"):
+            continue
+        posted = jst.parse(record.get("sent_at")) if isinstance(record.get("sent_at"), str) else None
+        if posted is None:
+            continue
+        age = (now - posted).total_seconds() / 3600.0
+        if recent_gone_mod.is_recent(age):
+            candidates.append({"post_id": pid, "posted_at": record.get("sent_at"), "age_hours": age})
+    fresh = recent_gone_mod.note(state_dir, candidates, now=now, log=log) if candidates else []
+    for pid in fresh:
+        row = recent_gone_mod.read(state_dir).get(pid) or {}
+        log(recent_gone_mod.message(account_name, pid, row))
+    return fresh
+
+
+def _next_mark_at(posted_at, age_hours: float, marks, recorded: list):
+    """まだ記録していない刻みのうち、これから跨ぐ一番早いものの時刻（無ければ None・6.2.0 の `collect_at`）。"""
+    done = {m for row in recorded for m in row.get("marks") or []}
+    for mark in marks:
+        if mark > age_hours and mark not in done:
+            return posted_at + datetime.timedelta(hours=mark)
+    return None
 
 
 def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
@@ -831,6 +911,8 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
     gone_tally = {"tried": 0, "gone": 0}
     # 出てすぐ「無い」になった自分の投稿（12/1 #10852・`thth/recent_gone.py`）。一巡のあとで記録する。
     recent_gone_found: list = []
+    # 次の刻みの時刻（6.2.0・`next.json` の `collect_at`）。
+    next_mark_at: list = [None]
 
     def note_gone(post_id, kind, *, recent=None):
         nonlocal gone_changed
@@ -1000,6 +1082,17 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                                       marks=marks, insight_path=insight_path, section=section))
             continue
 
+        # 6.2.0: 次の刻みの時刻（`collect_at`）。跨いだのに取れなかった刻みは全件の見直し（10 分）が拾う。
+        for _marks, _path in (((insight_marks or AGE_MARKS_HOURS)
+                               if age_hours <= metric_window_days() * 24 else (), insight_path),
+                              ((STORY_MARKS_HOURS if is_story and reply_schedule is REPLY_MARKS_HOURS
+                                else reply_schedule) if age_hours <= collect_days * 24 else (), reply_path)):
+            if _marks:
+                _at = _next_mark_at(posted_at, age_hours, _marks,
+                                    _read_ndjson(_path) if _path == insight_path else _reply_fetches(_path))
+                if _at is not None and (next_mark_at[0] is None or _at < next_mark_at[0]):
+                    next_mark_at[0] = _at
+
         # **数と返信で、済んだ刻みを別々に持つ**（外部レビュー第 6 巡 P2-3）。
         # 以前は insights の記録だけから刻みを計算していたので、**数が取れて返信が
         # 失敗すると、その刻みは「済んだ」ことになり、返信は二度と取りに行かなかった**。
@@ -1113,6 +1206,8 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
 
     # --- Webhook で届いたコメント（Meta 計画 段 6）: 自分の投稿へのものを返信の台帳に写す
     touched.extend(_collect_webhook_replies(adapter, replies_dir, owned, now=now, errors=errors, log=log))
+    # --- Threads の Webhook の `delete`（6.2.0・L10）: 出て間もない自分の投稿が消えた記録
+    _note_webhook_deletes(account_name, account_cfg, now=now, log=log)
 
     # --- 利用者から始まった会話（**WhatsApp の芽**・設計 v2 §4.2）
     inbox_touched, inbox_state = _collect_inbox(
@@ -1130,7 +1225,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
         touched.append(account_path)
 
     return {"touched": sorted(set(touched)), "posts": posts_seen, "errors": errors,
-            "inbox": inbox_state,
+            "inbox": inbox_state, "next_at": next_mark_at[0],
             "follow": {k: follow[k] for k in ("requested", "fetched", "new_replies", "failed")}}
 
 
@@ -1536,11 +1631,12 @@ def _collect_account_daily(account_name, account_cfg, adapter, *, now, errors,
 
 # **誰がこの採取を始めたか**（`runs` の `trigger`・引継ぎ 2026-09-15 §3-D）。
 TRIGGER_MANUAL = "manual"   # 人が `thth collect` を手で打った
-TRIGGER_RUN = "run"         # `thth run`（timer が 10 分ごとに呼ぶ形）の中から
+TRIGGER_RUN = "run"         # `thth run`（口座の回・見回りか古い timer が起こす）の中から
 
 
 def run_collect(account_name: str, *, adapter=None, now=None, log=print,
-                 trigger: str | None = None, wait=0) -> int:
+                 trigger: str | None = None, wait=0, mode: str = MODE_FULL,
+                 record_idle: bool = True, report: dict | None = None) -> int:
     """`thth collect <account>`／`thth run` から呼ぶ入口。**runs に 1 行残す。**
 
     中身は `_collect_entry()`。ここはその周りの薄い包みで、**採取を 1 度走らせた
@@ -1556,10 +1652,16 @@ def run_collect(account_name: str, *, adapter=None, now=None, log=print,
     場合で、`"manual"` と読み替えない（判らないことを判った形で残す）。
     """
     now = now if now is not None else jst.now_jst()
-    info: dict = {}
+    info: dict = {"mode": mode}
     rc = _collect_entry(account_name, adapter=adapter, now=now, log=log, info=info,
                         wait=wait)
-    _record_collect_run(account_name, rc=rc, trigger=trigger, now=now, info=info)
+    # 6.2.0（L13）: 何もしなかった採取（触ったファイルが無く・失敗も無い）は runs に書かない。全件の見直しの回
+    # （`record_idle`）は今までどおり 1 行（「この刻みで採取が走った」ことそのものが見たい情報）。
+    idle = rc == 0 and not info.get("touched") and not info.get("skipped") and not info.get("errors")
+    if record_idle or not idle:
+        _record_collect_run(account_name, rc=rc, trigger=trigger, now=now, info=info)
+    if report is not None:
+        report.update({k: info.get(k) for k in ("next_at", "skipped", "touched", "posts")})
     # Meta 計画 段 4（D-5）: この口座を結んだ広告の口座を読む（読むだけ・失敗で採取を失敗にしない）。
     if info.get("skipped") != "no_account":
         try:
@@ -1612,6 +1714,7 @@ def _record_collect_run(account_name: str, *, rc: int, trigger, now, info: dict)
 def _note(info: dict, result: dict) -> None:
     """`collect_once()` の結果のうち、runs に残す要点だけを写す（本文は写さない）。"""
     info["posts"] = result.get("posts")
+    info["next_at"] = result.get("next_at")
     info["touched"] = len(result.get("touched") or [])
     info["errors"] = list(result.get("errors") or [])
 
@@ -1672,7 +1775,8 @@ def _collect_entry(account_name: str, *, adapter, now, log, info: dict, wait=0) 
             info["skipped"] = "locked"
             return 0
         try:
-            result = collect_once(account_name, adapter=adapter, now=now, log=log)
+            result = collect_once(account_name, adapter=adapter, now=now, log=log,
+                                  mode=info.get("mode") or MODE_FULL)
         finally:
             account_lock.release()
         _note(info, result)
@@ -1710,7 +1814,8 @@ def _collect_entry(account_name: str, *, adapter, now, log, info: dict, wait=0) 
             info["skipped"] = "sparse_outside"
             return 1
 
-        result = collect_once(account_name, adapter=adapter, now=now, log=log)
+        result = collect_once(account_name, adapter=adapter, now=now, log=log,
+                              mode=info.get("mode") or MODE_FULL)
         _note(info, result)
 
         # T9-1: 絡みの台帳（`_send_locked` が書いた行も含む）は `collect_once()`

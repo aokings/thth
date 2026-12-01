@@ -13,6 +13,11 @@
   **もともと夜に予約された原稿は動かさない**（`urgent` の札の付いた原稿などを夜の外へ出さない）。
 - はてなブログ（`_validate_hatena` の道）と、burst の順番待ちの返信（`queued_for: burst`・機械が窓の空く時刻を
   入れた物）は揺らさない。
+
+**秒**（6.2.0・`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §5-4）: 毎分の見回り（`thth tick`）が
+その分に口座の回を起こすので、出る時刻は分まで決めたとおりになる。秒は原稿ごとに 0〜59 秒を散らす
+（`second_of`・原稿名と口座名の hash）。揺らぎの幅が 0 の口座にも足す（分は変えない）。足さないのは返信・
+猶予つきの「今すぐ」（`held_minutes`）・返信の順番待ち（`queued_for: burst`）・`--now`（`select` が外す）・はてな。
 """
 from __future__ import annotations
 
@@ -24,8 +29,8 @@ KEY = "post_jitter_minutes"
 MAX_MINUTES = 60
 # `quiet_hours` の無い口座で「揺らしで夜へ押し出さない」ためだけに使う夜の時間（静かな時間帯の関門には使わない）。
 DEFAULT_NIGHT = ("22:00", "06:00")
-# VM の timer の刻み（`thth/systemd_gen.py`・口座ごとに 10 分おき）。
-TIMER_STEP = datetime.timedelta(minutes=10)
+# 口座の回を起こす刻み（毎分の見回り `thth tick`・6.2.0）。「目安のすぐあとに夜が始まると翌朝に回る」の幅。
+TIMER_STEP = datetime.timedelta(minutes=1)
 
 
 def valid(value) -> bool:
@@ -97,7 +102,36 @@ def estimate(path_or_name: str, publish_at: datetime.datetime, *, account_name: 
         return publish_at
     for signed in (offset, -offset):
         moved = publish_at + datetime.timedelta(minutes=signed)
-        # 目安のあと timer の 1 刻み（10 分）の内に夜が始まると翌朝に回るので、そこも夜として見る（監査 6.1.1 の軽い 1）。
+        # 目安のあと見回りの 1 刻み（1 分）の内に夜が始まると翌朝に回るので、そこも夜として見る（監査 6.1.1 の軽い 1）。
         if not _in_night(moved, night) and not _in_night(moved + TIMER_STEP, night):
             return moved
     return publish_at
+
+
+def second_of(name: str, account_name: str) -> int:
+    """原稿の名前と口座名から決まる 0〜59 の秒（同じ入力なら必ず同じ値・6.2.0）。"""
+    digest = hashlib.sha256(f"thth-post-second-1\n{account_name}\n{name}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % 60
+
+
+def seconds_apply(front_matter, account_cfg) -> bool:
+    """この原稿に秒を足すか（返信・猶予つきの今すぐ・返信の順番待ち・はてなは足さない）。"""
+    from . import hatena_entry
+    from .select import is_reply
+    if hatena_entry.is_hatena(account_cfg):
+        return False
+    fm = front_matter or {}
+    if is_reply(fm) or fm.get("queued_for") == "burst" or fm.get("held_minutes") not in (None, ""):
+        return False
+    return True
+
+
+def due_at(path_or_name: str, publish_at: datetime.datetime, *, account_name: str,
+           account_cfg: dict, front_matter=None) -> datetime.datetime:
+    """出す目安（秒つき）。`estimate` の分に、原稿ごとの秒を足す。`publish_at` に秒が付いていれば足さない
+    （分を変えない・決めた時刻より前に出さない）。"""
+    at = estimate(path_or_name, publish_at, account_name=account_name, account_cfg=account_cfg,
+                  front_matter=front_matter)
+    if not seconds_apply(front_matter, account_cfg) or at.second or at.microsecond:
+        return at
+    return at.replace(second=second_of(os.path.basename(str(path_or_name)), account_name))

@@ -135,7 +135,8 @@ def test_cmd_runの段はどれも通しの持ち時間の残りだけ待つ():
     # 段ごとの満額（RUN_LOCK_WAIT_SECONDS）に戻ると、足して service の timeout を越える。
     import inspect
     import re
-    source = inspect.getsource(cli.cmd_run)
+    # 6.2.0: 本体は `_run_round`（`cmd_run` は札を置かない中でそれを呼ぶ）。
+    source = inspect.getsource(cli.cmd_run) + inspect.getsource(cli._run_round)
     waits = re.findall(r"\bwait=([^,)\n]+)", source)
     assert len(waits) >= 4, waits          # 投稿・反応・ブックマーク・採取
     assert all(w.strip() == "run_wait.left(" for w in waits), waits

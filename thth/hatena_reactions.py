@@ -204,6 +204,26 @@ def next_mark(record, rows, now):
     return None
 
 
+def next_collect_at(account, cfg, *, now):
+    """次に反応を読む刻みの時刻（6.2.0・`state/<口座>/next.json` の `collect_at`）。無ければ None。読むだけ。"""
+    from . import deliveries
+    try:
+        records, _broken = deliveries.list_for(account)
+    except Exception:  # noqa: BLE001 — 読めなければ全件の見直しが拾う
+        return None
+    best = None
+    for record in records:
+        if not eligible(record, now):
+            continue
+        rows, is_broken = read_rows(cfg, account, record["delivery"])
+        if is_broken:
+            continue
+        found = next_mark(record, rows, now)
+        if found is not None and (best is None or found[1] < best):
+            best = found[1]
+    return best
+
+
 def eligible(record, now) -> bool:
     """採取の対象か（状態・URL・起点・38 日の窓）。"""
     from . import collect

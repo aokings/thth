@@ -146,9 +146,11 @@ def test_目安が未来なら出さず過ぎたら出す(tmp_path):
     assert before.chosen is None
     assert [r.reason for r in before.rejections] == ["future"]
     assert qf.path not in before.needs_review
-    assert _select([qf], now=due).chosen is qf
-    # 揺らさない口座なら publish_at で出る（今のまま）
-    assert _select([qf], now=PUBLISH_AT, cfg=dict(CFG, post_jitter_minutes=0)).chosen is qf
+    # 6.2.0: 目安には原稿ごとの秒が付く（分は変えない・`post_jitter.second_of`）。
+    sec = datetime.timedelta(seconds=post_jitter.second_of(name, ACCOUNT))
+    assert _select([qf], now=due + sec).chosen is qf
+    # 揺らさない口座なら publish_at の分で出る（秒だけ足す）
+    assert _select([qf], now=PUBLISH_AT + sec, cfg=dict(CFG, post_jitter_minutes=0)).chosen is qf
     # --now（bypass_pace）は揺らしも外す
     assert _select([qf], now=PUBLISH_AT, bypass_pace=True).chosen is qf
 

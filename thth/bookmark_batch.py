@@ -280,6 +280,15 @@ def _save_pace(account, pace) -> None:
     _write_json(os.path.join(_dir(account), PACE_FILE), pace)
 
 
+def next_at(account):
+    """待ちの札があれば、次に付ける時刻（`pace.json` の `next_at`・6.2.0 の `post_at`）。無ければ None。読むだけ。"""
+    from . import jst
+    if not has_pending(account):
+        return None
+    raw = _read_pace(account).get("next_at")
+    return jst.parse(raw) if isinstance(raw, str) else None
+
+
 def has_pending(account) -> bool:
     """待ちの札があるか（ロックを取らずに読む・timer の早道）。"""
     try:

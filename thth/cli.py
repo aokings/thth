@@ -4279,8 +4279,28 @@ def principals_mod_uses(account_cfg) -> bool:
     return principals.uses_principal(account_cfg)
 
 
+# 口座の回のわけ（6.2.0・設計 起こし方 §5-3）。見回り（`thth tick`）が `--why` で渡す。引数なしは `sweep`
+# （古い timer・cron の利用者・戻しの道: 今までと同じ全部を、app の更新を見てから走らせる）。
+RUN_WHYS = ("post", "wake", "webhook", "collect", "sweep")
+
+
+def _run_whys(raw) -> frozenset | None:
+    """`--why post,collect` → 集合。無ければ None（古い形の全部）。知らない語は ValueError。"""
+    if raw is None:
+        return None
+    whys = frozenset(w for w in str(raw).split(",") if w)
+    if not whys or not whys <= set(RUN_WHYS):
+        raise ValueError("run_why_unknown")
+    return whys
+
+
 def cmd_run(args) -> int:
-    """timer が呼ぶ形（throw ＋ T3 の collect。T1 は throw だけ）。
+    """口座の回（見回り `thth tick` か古い timer が呼ぶ形・throw ＋ collect）。
+
+    `--why`（6.2.0）: `post`（出す時刻・秒まで待ってから出す）・`wake`（起こし札・repo の先頭が動いた）・
+    `webhook`（Webhook で届いた分を台帳に写す）・`collect`（数字の刻みの時刻）・`sweep`（全件の見直し・全部）。
+    わけつきの回は app の更新を見ない（見回りが 10 分に 1 回見る）。`scheduled: false` の口座は出さない
+    （数字と知らせだけ）。最後に必ず `state/<口座>/next.json` を書く（`thth/wakeplan.py`）。
 
     **トークンの更新はここでは行わない**（`thth maintain` が別の timer で行う）。
     投稿が詰まっている・timer を持たない・長期停止中のアカウントでトークンだけが
@@ -4308,7 +4328,7 @@ def cmd_run(args) -> int:
                           'mode':'production','action':'skip','status':'error','error':code,
                           'runs_recorded':False,'record_unavailable':code},ensure_ascii=False))
         return 2
-    account_cfg = None
+    ctx = {"account_cfg": None}  # 回の中で読んだ台帳（通知の閉包が読む・`_run_round` が置く）
     # load_account() と同じ名前検査より先に、state のパスを組み立てない。
     # `../outside` を通知状態の書込先に使わせないため。
     state_dir = (accounts_mod.state_dir_for(args.account)
@@ -4337,10 +4357,10 @@ def cmd_run(args) -> int:
                 args.account, state, state_dir=state_dir, result=result,
                 reason=reason, exception=exception)
             try:
-                incident_mod.notify(args.account, account_cfg, diagnostic, state_dir=state_dir,
+                incident_mod.notify(args.account, ctx["account_cfg"], diagnostic, state_dir=state_dir,
                                     result=result, reapproval=reapproval,
                                     confirm_due=confirm_due)
-                incident_summary = incident_mod.summary(account_cfg, state_dir)
+                incident_summary = incident_mod.summary(ctx["account_cfg"], state_dir)
                 # 宛先を付けずに hub が止まりを拾う口座（hub_reads_stuck）では、この行を出さない。送る先が無いので
                 # 済んだ事象も「未送」のまま残り、毎回の表示が知らせにならない（運用 11/10・masaru はメールを見ない）。
                 # 未完了の中身は `thth notifications status` に今までどおり出る。止まりそのものは board の stuck で hub へ。
@@ -4352,7 +4372,7 @@ def cmd_run(args) -> int:
                 # 同じ repo の別の口座の回と錠がぶつかった（kopicha-ig と kopicha-threads は同じ分に回る）。
                 # 通知の状態は次の回に進む。hub が拾う口座では黙る。
                 try:
-                    quiet = _hub_only(incident_mod.readiness(account_cfg)
+                    quiet = _hub_only(incident_mod.readiness(ctx["account_cfg"])
                                       | {"hub_reads_stuck": incident_mod.hub_reads_stuck()})
                 except Exception:
                     quiet = False  # 確かめられなければ出す側に倒す。下の死活通知と脈を飛ばさない（監査 5.14.2）
@@ -4361,7 +4381,7 @@ def cmd_run(args) -> int:
             except Exception:
                 print("運用通知を完了できませんでした: incident_notification_pending", file=sys.stderr)
             attempt = healthcheck_mod.notify(
-                args.account, account_cfg, diagnostic, state_dir=state_dir)
+                args.account, ctx["account_cfg"], diagnostic, state_dir=state_dir)
         except Exception:
             # custom 例外のクラス名も外部入力になり得るので固定語だけを出す。
             print("死活通知に失敗しました: notification_internal_error", file=sys.stderr)
@@ -4392,11 +4412,32 @@ def cmd_run(args) -> int:
         except accounts_mod.AccountStopped:return
 
     try:
-        # app 自身を最新にしてから走る（設計 §3.2・**lock を取る前**）。進んでいたら
-        # 同じ引数で 1 回だけ exec しなおすので、以降の行は新しいコードで動く。
-        stale = selfupdate_mod.pull_and_reexec(sys.argv, log=print)
-        if stale:
-            print(stale, file=sys.stderr)
+        whys = _run_whys(getattr(args, "why", None))
+    except ValueError:
+        print(f"run_why_unknown: --why は {','.join(RUN_WHYS)} をカンマでつないで指定してください", file=sys.stderr)
+        return 2
+    legacy = whys is None
+    if legacy:
+        whys = frozenset({"sweep"})
+    sweep = "sweep" in whys
+    started_at = jst.now_jst()
+    from . import wake as wake_mod
+    with wake_mod.suppressed():
+        return _run_round(args, whys, legacy=legacy, sweep=sweep, started_at=started_at,
+                          notify=notify, state_dir=state_dir, ctx=ctx)
+
+
+def _run_round(args, whys, *, legacy, sweep, started_at, notify, state_dir, ctx) -> int:
+    """`cmd_run` の本体（札を置かない中で走る・回が自分の commit で自分を起こし直さない）。"""
+    account_cfg = None
+    try:
+        if legacy:
+            # app 自身を最新にしてから走る（設計 §3.2・**lock を取る前**）。進んでいたら
+            # 同じ引数で 1 回だけ exec しなおすので、以降の行は新しいコードで動く。
+            # 6.2.0: わけつきの回（見回りが起こす）はしない（見回りが 10 分に 1 回見る）。
+            stale = selfupdate_mod.pull_and_reexec(sys.argv, log=print)
+            if stale:
+                print(stale, file=sys.stderr)
 
         try:
             account_cfg = accounts_mod.load_account(args.account)
@@ -4404,13 +4445,23 @@ def cmd_run(args) -> int:
             print(str(e), file=sys.stderr)
             notify("fail", reason="account_config_error")
             return 2
+        ctx["account_cfg"] = account_cfg
         if not accounts_mod.token_exists(account_cfg):
             print(f"token が無いので実行しません: {args.account}", file=sys.stderr)
             notify("fail", reason="missing_token")
             return 2
+        # 出すか: 古い形（引数なし）は今までどおり出す（置いてある timer が台帳の `scheduled` を見て置かれている）。
+        # わけつきの回は台帳の `scheduled` が唯一のスイッチ（L6）。
+        posting = legacy or (bool(account_cfg.get("scheduled", True)) and bool(whys & {"post", "wake", "sweep"}))
+        if "post" in whys and not legacy:
+            _sleep_until_post(args.account)
         run_wait = core.RunWait()
-        result = core.throw_once(args.account, production_flag=True, log=print,
-                                 wait=run_wait.left())
+        if posting:
+            result = core.throw_once(args.account, production_flag=True, log=print,
+                                     wait=run_wait.left())
+        else:
+            result = core.ThrowResult(exit_code=0, mode="production", action="none",
+                                      message="この回は出しません（数字と知らせだけ）")
 
         # **投稿のあとに必ず採る**（masaru 裁定 2026-09-10）。数は「読んだ時点の累計」
         # しか返らないので、逃した経過時間は永久に復元できない。採取の失敗で timer の
@@ -4418,7 +4469,9 @@ def cmd_run(args) -> int:
         # はてなの口座（media hatenablog）は採取の口が無いので黙って飛ばす（失敗として残さない・
         # 実機の確かめ 10/17 の 1。毎回「media='hatenablog' を知りません」と出ていた）。
         from . import article_media
-        if principals_mod_uses(account_cfg) and article_media.has(account_cfg, "reactions"):
+        collecting = bool(whys & {"collect", "sweep"})
+        collect_report: dict = {}
+        if collecting and principals_mod_uses(account_cfg) and article_media.has(account_cfg, "reactions"):
             # 4.0 S6 §4.2: はてなの口座は反応（ブックマークの件数・中身・スター）を同じ刻みで採る。
             # 読むだけ・失敗で投稿の rc を悪くしない（SNS の採取と同じ）。跨いだ配信が無ければ何も言わない。
             from . import hatena_reactions
@@ -4437,11 +4490,13 @@ def cmd_run(args) -> int:
             except Exception as e:
                 print(f"（ブックマークのまとめを付けられませんでした: {e.__class__.__name__}。次の実行で続けます）",
                       file=sys.stderr)
-        if collect_applies(account_cfg):
+        if collect_applies(account_cfg) and (collecting or "webhook" in whys):
             try:
                 collect_rc = collect_mod.run_collect(
                     args.account, log=print, trigger=collect_mod.TRIGGER_RUN,
-                    wait=run_wait.left())
+                    wait=run_wait.left(),
+                    mode=collect_mod.MODE_FULL if collecting else collect_mod.MODE_WEBHOOK,
+                    record_idle=sweep, report=collect_report)
                 if collect_rc:
                     print(f"（採取は完全ではありません: exit={collect_rc}。次の実行で埋めます）")
             except Exception as e:  # 採取の失敗で投稿の経路を壊さない
@@ -4489,13 +4544,74 @@ def cmd_run(args) -> int:
             print(f"承認の確定待ちで予定時刻まで 3 時間を切った原稿が {confirm_due} 本あります"
                   f"（確定するまで出ません）。thth observe {args.account} の次の一手で確認してください",
                   file=sys.stderr)
-        notify(state, result=result, reason=held_reason, reapproval=reapproval,
-               confirm_due=confirm_due)
+        # 知らせ（死活・運用通知・脈）は全件の見直しの回（10 分ごと＝今と同じ間隔）と、状態が動いた回だけ（6.2.0）。
+        if sweep or state != "success" or result.action not in ("none", core.GATE_ACTION):
+            notify(state, result=result, reason=held_reason, reapproval=reapproval,
+                   confirm_due=confirm_due)
+        _write_next(args.account, account_cfg, started_at=started_at, sweep=sweep,
+                    collected=collecting, collect_report=collect_report)
         return result.exit_code
     except Exception as e:
         # これまで traceback になった例外は、通知を試したあとも同じ例外として返す。
         notify("fail", exception=e)
         raise
+
+
+def _sleep_until_post(account: str) -> None:
+    """控えの `post_at`（秒つき）まで、ロックを取らずに眠る（最長 59 秒・6.2.0）。起きてから錠を取り選び直す。"""
+    from . import wakeplan
+    plan = wakeplan.read(account)
+    at = plan.get("post_at") if plan else None
+    if at is None:
+        return
+    left = (at - jst.now_jst()).total_seconds()
+    if 0 < left <= 59:
+        _sleep(left)
+
+
+_sleep = __import__("time").sleep
+
+
+def _write_next(account: str, account_cfg: dict, *, started_at, sweep: bool, collected: bool,
+                collect_report: dict) -> None:
+    """回の最後に `state/<口座>/next.json` を書く（書けなくても rc は変えない・次の分にまた起きる）。"""
+    from . import wakeplan
+    now = jst.now_jst()
+    try:
+        post_at, post_why = core.next_post_plan(account, account_cfg, now=now)
+    except Exception:  # noqa: BLE001 — 読めなければ近いうちにもう一度起こす
+        post_at, post_why = now + wakeplan.RETRY, "retry"
+    fields = {"post_at": post_at, "post_why": post_why}
+    if collected:
+        collect_at = collect_report.get("next_at")
+        if principals_mod_uses(account_cfg):
+            from . import hatena_reactions
+            try:
+                collect_at = hatena_reactions.next_collect_at(account, account_cfg, now=now)
+            except Exception:  # noqa: BLE001
+                collect_at = None
+        if collect_report.get("skipped") == "locked":
+            collect_at = now + wakeplan.RETRY
+        fields["collect_at"] = collect_at
+    if sweep:
+        fields["looked_at"] = started_at
+    try:
+        fields["repo_head"] = _upstream_head(account_cfg.get("repo_dir"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        wakeplan.write(account, now=now, **fields)
+    except Exception:  # noqa: BLE001 — 控えが書けなくても回の rc は変えない（控えが無い＝次の分に起こす）
+        print("次の時刻の控えを書けませんでした: next_plan_unwritable", file=sys.stderr)
+
+
+def _upstream_head(repo_dir) -> str | None:
+    """repo の上流の印（`git rev-parse @{u}`・最後に取り込んだ remote の姿）。repo が無ければ None。"""
+    if not isinstance(repo_dir, str) or not repo_dir or not os.path.isdir(os.path.join(repo_dir, ".git")) \
+            and not os.path.isfile(os.path.join(repo_dir, ".git")):
+        return None
+    out = writeback_mod._run_git(repo_dir, ["rev-parse", "@{u}"])
+    return out.stdout.strip() or None if out.returncode == 0 else None
 
 
 def _accounts_for_project(project: str) -> list:
@@ -5609,8 +5725,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_throw.add_argument("--json", action="store_true")
     p_throw.set_defaults(func=cmd_throw)
 
-    p_run = sub.add_parser("run", help="throw ＋ collect ＋ refresh（timer が呼ぶ形）")
+    p_run = sub.add_parser("run", help="口座の回: 出す・受けた知らせを写す・数字を取る・知らせる（見回り thth tick が起こす形）")
     p_run.add_argument("account")
+    p_run.add_argument("--why", default=None,
+                       help="見回りが渡すわけ（post,wake,webhook,collect,sweep をカンマで）。省くと全部（古い timer の形）")
     p_run.set_defaults(func=cmd_run)
 
     p_systemd = sub.add_parser(
