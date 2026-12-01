@@ -274,3 +274,41 @@ def test_scheduleに出す目安が出る_同じなら出ない(tmp_path, capsys
     assert "目安" not in lines[1]
     from thth import remote_reads
     assert "post_at_estimate" in remote_reads.SCHEDULE_KEYS
+
+
+# ------------------------------------------------------------------ 監査 6.1.1 の危ない 1・2 と軽い 1
+
+def _qf_extra(tmp_path, name, extra):
+    """`make_queue_text` が書かない欄（`held_minutes`・`not_after`）を front matter の末尾に足す。"""
+    text = make_queue_text({"publish_at": PUBLISH}, body=f"## threads\n\n{name} の本文\n")
+    head, sep, rest = text.partition("\n---\n")
+    lines = "".join(f"\n{k}: {v}" for k, v in extra.items())
+    return parse_verified(_write(tmp_path, name, head + lines + sep + rest))
+
+
+def test_猶予つきの今すぐは揺らさず猶予の前に出ない(tmp_path):
+    """危ない 1: `held_minutes` の原稿が負のずれで猶予の前に選ばれ、持ち主が取り消せる時間が消えた。"""
+    name = _name_with(lambda v: v < -10)
+    assert not post_jitter.applies({"held_minutes": "10"}, CFG)
+    qf = _qf_extra(tmp_path, name, {"held_minutes": 10})
+    assert qf.front_matter.get("held_minutes") is not None
+    before = _select([qf], PUBLISH_AT - datetime.timedelta(minutes=5))
+    assert before.chosen is None
+    assert _select([qf], PUBLISH_AT).chosen is not None
+
+
+def test_出さない期限のある原稿は揺らさず期限の前に出る(tmp_path):
+    """危ない 2: `not_after` が近いと、正のずれで一度も出ないまま期限が来た。"""
+    name = _name_with(lambda v: v > 20)
+    assert not post_jitter.applies({"not_after": "2026-12-01T10:50:00+09:00"}, CFG)
+    # not_after は承認の指紋に入るので、ここでは目安だけを見る（選ぶ所は目安で「未来か」を決める）。
+    fm = {"not_after": "2026-12-01T10:50:00+09:00"}
+    assert post_jitter.estimate(name, PUBLISH_AT, account_name=ACCOUNT, account_cfg=CFG, front_matter=fm) == PUBLISH_AT
+
+
+def test_夜の始まりの直前へずらさない():
+    """軽い 1: 21:58 の目安は 22:08 の回で夜に当たり翌朝に回るので、そこへはずらさない。"""
+    at = datetime.datetime.fromisoformat("2026-12-01T21:35:00+09:00")
+    for name in (f"p{i:03d}.md" for i in range(300)):
+        got = post_jitter.estimate(name, at, account_name=ACCOUNT, account_cfg=CFG)
+        assert not select_mod.in_quiet_hours(got + post_jitter.TIMER_STEP, CFG["quiet_hours"]), name

@@ -24,6 +24,8 @@ KEY = "post_jitter_minutes"
 MAX_MINUTES = 60
 # `quiet_hours` の無い口座で「揺らしで夜へ押し出さない」ためだけに使う夜の時間（静かな時間帯の関門には使わない）。
 DEFAULT_NIGHT = ("22:00", "06:00")
+# VM の timer の刻み（`thth/systemd_gen.py`・口座ごとに 10 分おき）。
+TIMER_STEP = datetime.timedelta(minutes=10)
 
 
 def valid(value) -> bool:
@@ -68,7 +70,14 @@ def applies(front_matter, account_cfg) -> bool:
     from . import hatena_entry
     if hatena_entry.is_hatena(account_cfg):
         return False
-    if (front_matter or {}).get("queued_for") == "burst":
+    fm = front_matter or {}
+    if fm.get("queued_for") == "burst":
+        return False
+    # 猶予つきの「今すぐ」（`held_minutes`）は、持ち主が取り消せる時間を削らない（監査 6.1.1 の危ない 1）。
+    if fm.get("held_minutes") not in (None, ""):
+        return False
+    # 出さない期限（`not_after`）のある原稿は、正のずれで一度も出ないまま期限が来うる（監査 6.1.1 の危ない 2）。
+    if fm.get("not_after") not in (None, ""):
         return False
     return True
 
@@ -88,6 +97,7 @@ def estimate(path_or_name: str, publish_at: datetime.datetime, *, account_name: 
         return publish_at
     for signed in (offset, -offset):
         moved = publish_at + datetime.timedelta(minutes=signed)
-        if not _in_night(moved, night):
+        # 目安のあと timer の 1 刻み（10 分）の内に夜が始まると翌朝に回るので、そこも夜として見る（監査 6.1.1 の軽い 1）。
+        if not _in_night(moved, night) and not _in_night(moved + TIMER_STEP, night):
             return moved
     return publish_at

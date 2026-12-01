@@ -313,7 +313,7 @@ def execute(context, request) -> dict:
         # 明細を落とした小さな形に（`thth/remote_reads.py`）。
         from . import remote_reads
         stdout = remote_reads.compact_text(stdout, argv[0]) or stdout
-    if argv[0] == "approve" and len(stdout) > OUT_MAX:
+    if argv[0] == "approve" and "--confirm" not in argv and len(stdout) > OUT_MAX:
         # 承認の 1 段目の答え（本文と digest）が上限を超えると、切れて JSON でなくなり、Worker が 2 段目を開けない
         # （監査 6.1.0 の軽い 8）。切った答えを渡さず、本数を分けてと断る。1 段目は何も書かないので、断っても失うものは無い。
         raise ReportServiceError("approve_too_large")
