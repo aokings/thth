@@ -104,10 +104,13 @@ def _repo_state(account_cfg: dict) -> dict:
     return out
 
 
-def timer_units(account_name: str) -> tuple[str, str, str]:
-    """The timer names installed for posting, collection and maintenance."""
-    return (f"thth@{account_name}.timer",
-            f"thth-collect@{account_name}.timer", "thth-maintain.timer")
+def timer_units(account_name: str) -> tuple[str, str]:
+    """口座を起こす timer（6.2.0 から全口座で共通: 毎分の見回りと毎日の手入れ）。
+
+    口座ごとの `thth@<口座>.timer`・`thth-collect@<口座>.timer` はやめた（設計 起こし方 L1・L16）。
+    名前の引数は呼ぶ側の形を変えないために残す。"""
+    del account_name
+    return ("thth-tick.timer", "thth-maintain.timer")
 
 
 def _timer_state(account_name: str) -> dict:
@@ -737,7 +740,6 @@ def account_detail(account_name: str, *, now=None, remote: bool = True) -> dict:
                 "quiet_hours": account_cfg.get("quiet_hours"),
                 "max_per_run": account_cfg.get("max_per_run"),
             },
-            "tick_minutes": account_cfg.get("tick_minutes"),
             "stale_days": account_cfg.get("stale_days"),
             "hashtags": account_cfg.get("hashtags"),
             "collect_days": account_cfg.get("collect_days"),

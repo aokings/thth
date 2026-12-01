@@ -11,16 +11,12 @@
   "quiet_hours": ["22:00", "07:00"],
   "min_interval_hours": 6,
   "max_per_run": 1,
-  "tick_minutes": 10,
   "collect_days": 14,
   "hashtags": false,
   "max_hashtags": 3,
   "stale_days": 7,
   "env": "~/.config/thth/demo-bluesky.env",
   "token": "~/.config/thth/demo-bluesky.token",
-  "ping": "wrapper",
-  "timeout": 300,
-  "dry_run_env": "THTH_DRY_RUN",
   "production": false,
   "scheduled": false
 }

@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from pathlib import Path
 import os
 import shutil
 import stat
@@ -44,34 +45,13 @@ def test_git_store_redirects_refused_before_any_write(env,tmp_path,store,entry,a
     assert len(list((clone/'queue').glob('*.md')))==1
 
 
-# 3.13.0: 承認 job は作らない。3.12.0 までに残った job は常駐の起動時に expired にして残す（消さない）。
-def leftover(env,job_id,status,**extra):
-    directory=jobs.directory('alpha');directory.mkdir(parents=True,exist_ok=True,mode=0o700);directory.chmod(0o700)
-    path=directory/(job_id+'.json')
-    path.write_text(json.dumps(dict(schema_version=1,job_id=job_id,account='alpha',kind='send',status=status,**extra)));path.chmod(0o600)
-    return path
-
-
-def test_leftover_approval_jobs_are_expired_and_kept(env,remote,publisher):
-    pending=leftover(env,'p'*43,'pending',token='t'*43,read_key='r'*43)
-    ready=leftover(env,'r'*43,'ready')
-    done=leftover(env,'c'*43,'completed',post_id='1')
-    broken=jobs.directory('alpha')/('b'*43+'.json');broken.write_bytes(b'{');broken.chmod(0o600)
-    before={p:p.read_bytes() for p in (done,broken)}
-    assert jobs.expire_leftover_jobs()==2
-    for path in (pending,ready):
-        value=json.loads(path.read_text());assert value['status']=='expired' and value['reason']=='approval_page_removed'
-        assert stat.S_IMODE(path.stat().st_mode)==0o600
-    assert json.loads(pending.read_text())['token']=='t'*43, 'kept as a record'
-    assert {p:p.read_bytes() for p in (done,broken)}==before
-    assert jobs.expire_leftover_jobs()==0
-    assert publisher==[] and all(kind!='session' for kind,_ in remote.calls)
-
-
-def test_worker_start_expires_leftover_jobs_without_any_session_call(env,remote,publisher):
-    pending=leftover(env,'q'*43,'pending')
+# 6.2.0: 3.12.0 までの承認 job を起動時に期限切れにする処理は外した（L17）。残った job には触らない（記録のまま）。
+def test_worker_start_leaves_leftover_jobs_untouched(env,remote,publisher):
+    directory=Path(env['root'])/'state'/'alpha'/'approval-jobs';directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+    path=directory/('q'*43+'.json');raw=json.dumps(dict(schema_version=1,job_id='q'*43,status='pending'))
+    path.write_text(raw);path.chmod(0o600)
     assert jobs.command(SimpleNamespace(once=True,credentials=str(env['path'])))==0
-    assert json.loads(pending.read_text())['status']=='expired'
+    assert path.read_text()==raw
     assert publisher==[] and all(kind!='session' for kind,_ in remote.calls)
 
 

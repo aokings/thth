@@ -525,47 +525,23 @@ def test_P2_4_boardの1語が3つに分かれる(monkeypatch, capsys, 要求, �
 from thth import systemd_gen  # noqa: E402
 
 
-def test_P2_5_collect_onlyのtimerは採集のserviceを指す():
-    cfg = {"account": "masaru-bluesky", "tick_minutes": 10}
-    timer = systemd_gen.render_collect_timer(cfg)
-    offset = systemd_gen.collect_offset_minutes("masaru-bluesky", 10)
-    assert f"OnCalendar=*:{offset}/10" in timer
-    assert "Unit=thth-collect@masaru-bluesky.service" in timer
-    # **投稿の unit は指さない**（`scheduled: false` の台帳で投稿を回さない）。
-    assert "thth@masaru-bluesky.service" not in timer
-    assert "Persistent=true" in timer and "WantedBy=timers.target" in timer
+def test_P2_5_同席専用の採集は見回りが起こす(isolated_account_factory, monkeypatch):
+    """6.2.0: 採集だけの timer（thth-collect@）はやめ、見回りが `scheduled: false` の口座も採集で起こす。
+    口座の回は `--why collect` で起き、投稿の段は通らない。"""
+    from thth import tick
+    account = isolated_account_factory(name="solo-bluesky", media="bluesky",
+                                        handle="x.bsky.social", scheduled=False)
+    names = [entry["name"] for entry in tick.entries()]
+    assert account["name"] in names
 
 
-def test_P2_5_採集のserviceはcollectだけを呼ぶ():
-    service = systemd_gen.render_collect_service()
-    assert "ExecStart=/srv/thth/app/bin/thth collect %i" in service
-    # 投稿の経路（`bin/thth-run`）は呼ばない。
-    assert "thth-run" not in service
-    assert "Type=oneshot" in service
-
-
-def test_P2_5_採集の起点は投稿とずらす():
-    """同じ機械で当たりを重ねない（設計 §3.2 と同じ考え）。"""
-    同じ = [n for n in ("a-threads", "b-threads", "masaru-bluesky", "c-mastodon")
-            if systemd_gen.collect_offset_minutes(n, 10)
-            == systemd_gen.offset_minutes(n, 10)]
-    assert not 同じ, 同じ
-
-
-def test_P2_5_CLIがcollect_onlyを出す(isolated_account_factory):
+def test_P2_5_CLIはcollect_onlyを前向きに断る(isolated_account_factory):
     account = isolated_account_factory(name="solo-bluesky", media="bluesky",
                                         handle="x.bsky.social", scheduled=False)
     out = run_thth(["systemd", account["name"], "--collect-only"])
-    assert out.returncode == 0, out.stderr
-    assert "Unit=thth-collect@solo-bluesky.service" in out.stdout
-
-    svc = run_thth(["systemd", account["name"], "--collect-only", "--service"])
-    assert svc.returncode == 0, svc.stderr
-    assert "thth collect %i" in svc.stdout
-
-    # 既定（`--collect-only` 無し）は今までどおり投稿の timer。
-    old = run_thth(["systemd", account["name"]])
-    assert old.returncode == 0 and "Unit=thth@solo-bluesky.service" in old.stdout
+    assert out.returncode == 2
+    assert "per_account_timer_retired" in out.stderr
+    assert "thth systemd --tick" in out.stderr
 
 
 def test_P2_5_boardは最後に採った時刻を1行出す(同席専用, capsys):

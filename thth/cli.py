@@ -5074,17 +5074,33 @@ def _map_project_name(value: str) -> str:
     return value
 
 
+# 6.2.0: 口座ごとの timer をやめた（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §7-1）。
+PER_ACCOUNT_TIMER_RETIRED = (
+    "per_account_timer_retired: 口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.2.0 でやめました。"
+    "なぜ: 毎分の見回り 1 本（thth tick）が、用のある口座だけをその分に起こします（出る時刻が 10 分刻みに丸まらない・"
+    "口座を足すたびに unit を置かなくてよい）。"
+    "通すには: 見回りの unit を 1 回だけ置きます: thth systemd --tick と thth systemd --tick --service の出力を"
+    " /etc/systemd/system/ に置いて systemctl enable --now thth-tick.timer（cron なら * * * * * thth tick）。"
+    "置いてある口座ごとの timer はそのまま動きますが、見回りを入れたら止めてください。"
+    "もっと良く: 出す・出さないは台帳の scheduled（thth account set <口座> scheduled false --by <名前>）だけで切り替えられます")
+
+
 def cmd_systemd(args) -> int:
-    """`thth systemd <account>`: 台帳から `.timer` unit を機械的に生成して標準出力に
-    出す（設計 §3.2・masaru 指摘 2026-09-09）。手で書くと刻みがずれる（実際に
-    `systemd/thth@nigamilab-threads.timer` は毎時になっていて 10 分刻みの設計と
-    食い違っていた）ので、生成に一本化する。MCP には出さない（運用コマンド・§3.7
-    の auth／refresh と同じ扱い）。"""
+    """`thth systemd --tick|--maintain|--meta-keepalive|--map <project>|--worker`: unit を生成して標準出力に出す。
+
+    手で書くと刻みがずれるので生成に一本化する。MCP には出さない（運用コマンド）。口座を言う形
+    （`thth systemd <口座>`・`--collect-only`）は 6.2.0 から前向きな断り（見回りの unit を置く次の一手を言う）。"""
     from . import systemd_gen
+    if args.account or getattr(args, "collect_only", False):
+        print(PER_ACCOUNT_TIMER_RETIRED, file=sys.stderr)
+        return 2
+    others = [flag for flag in ("tick", "maintain", "meta_keepalive", "worker") if getattr(args, flag, False)]
+    if getattr(args, "map", None):
+        others.append("map")
+    if len(others) > 1:
+        print("--tick・--maintain・--meta-keepalive・--map・--worker は 1 つだけ指定してください", file=sys.stderr)
+        return 2
     if getattr(args, "worker", False):
-        if args.account or getattr(args, "maintain", False) or getattr(args, "collect_only", False):
-            print("--worker は account／--maintain／--collect-only と併用できません", file=sys.stderr)
-            return 2
         try:
             unit = systemd_gen.render_worker_service(getattr(args, "credentials", None))
         except ValueError as exc:
@@ -5095,19 +5111,18 @@ def cmd_systemd(args) -> int:
     if getattr(args, "credentials", None) is not None:
         print("--credentials は --worker と併用してください", file=sys.stderr)
         return 2
+    if getattr(args, "tick", False):
+        # 毎分の見回り（6.2.0）。口座ごとではない（1 台に 1 本）。
+        sys.stdout.write(systemd_gen.render_tick_service() if args.service
+                         else systemd_gen.render_tick_timer())
+        return 0
     if getattr(args, "map", None):
         # 世間の層の timer/service は project ごと・1 日 1 回（3.18.0）。
-        if args.account or getattr(args, "maintain", False) or getattr(args, "collect_only", False):
-            print("--map は account／--maintain／--collect-only と併用できません", file=sys.stderr)
-            return 2
         sys.stdout.write(systemd_gen.render_map_service() if args.service
                          else systemd_gen.render_map_timer(args.map))
         return 0
     if getattr(args, "meta_keepalive", False):
         # 権限の不使用の見張りの timer/service は 1 日 1 回・アカウント別ではない。
-        if args.account or getattr(args, "maintain", False) or getattr(args, "collect_only", False):
-            print("--meta-keepalive は account／--maintain／--collect-only と併用できません", file=sys.stderr)
-            return 2
         sys.stdout.write(systemd_gen.render_meta_keepalive_service() if args.service
                          else systemd_gen.render_meta_keepalive_timer())
         return 0
@@ -5116,22 +5131,9 @@ def cmd_systemd(args) -> int:
         sys.stdout.write(systemd_gen.render_maintain_service() if args.service
                          else systemd_gen.render_maintain_timer())
         return 0
-    if not args.account:
-        print("account を指定してください（または --maintain）", file=sys.stderr)
-        return 2
-    try:
-        account_cfg = accounts_mod.load_account(args.account)
-    except accounts_mod.AccountError as e:
-        print(str(e), file=sys.stderr)
-        return 2
-    # **採集だけを回す口**（監査 2 回目・P2-5）。同席専用（`scheduled: false`）の
-    # アカウントは投稿の timer を持たないので、**採集を呼ぶものが誰もいなかった**。
-    if getattr(args, "collect_only", False):
-        sys.stdout.write(systemd_gen.render_collect_service() if args.service
-                         else systemd_gen.render_collect_timer(account_cfg))
-        return 0
-    sys.stdout.write(systemd_gen.render_timer(account_cfg))
-    return 0
+    print("何の unit かを指定してください: --tick（毎分の見回り）・--maintain・--meta-keepalive・"
+          "--map <project>・--worker --credentials <パス>（.service は --service を足す）", file=sys.stderr)
+    return 2
 
 
 def _collected_line(raw) -> str:
@@ -5732,20 +5734,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.set_defaults(func=cmd_run)
 
     p_systemd = sub.add_parser(
-        "systemd", help="台帳から <account>.timer unit を生成して標準出力に出す")
-    p_systemd.add_argument("account", nargs="?")
+        "systemd", help="見回り（--tick）・保守・世間の層・常駐の unit を生成して標準出力に出す")
+    # 口座を言う形（6.2.0 でやめた）は前向きな断りに通す。
+    p_systemd.add_argument("account", nargs="?", help=argparse.SUPPRESS)
+    p_systemd.add_argument("--tick", action="store_true",
+                           help="毎分の見回り（thth tick）の unit を出す（1 台に 1 本・口座ごとの timer の代わり）")
     p_systemd.add_argument("--maintain", action="store_true",
                            help="thth maintain（トークン保守・1 日 1 回）の unit を出す")
     p_systemd.add_argument("--meta-keepalive", action="store_true", dest="meta_keepalive",
                            help="thth admin meta keepalive（権限の不使用の見張り・1 日 1 回）の unit を出す")
     p_systemd.add_argument("--service", action="store_true",
-                           help="--maintain／--meta-keepalive／--collect-only と併用: .timer でなく .service を出す")
-    p_systemd.add_argument("--collect-only", action="store_true",
-                           help="採集だけの unit を出す（同席専用＝scheduled: false の"
-                                "アカウント用。thth-collect@<account>）")
-    p_systemd.add_argument("--worker", "--approval-worker", dest="worker", action="store_true",
-                           help="常駐（thth worker）の service を出す（account/timer指定と排他。"
-                                "--approval-worker は旧名で deprecated）")
+                           help="--tick／--maintain／--meta-keepalive／--map と併用: .timer でなく .service を出す")
+    p_systemd.add_argument("--collect-only", action="store_true", help=argparse.SUPPRESS)
+    p_systemd.add_argument("--worker", dest="worker", action="store_true",
+                           help="常駐（thth worker）の service を出す（--credentials が要る）")
     p_systemd.add_argument("--credentials",
                            help="workerとserve-reportsが共用する私有設定の絶対パス（ASCII、空白/$/%%不可。内容は読みません）")
     p_systemd.add_argument("--map", metavar="PROJECT", type=_map_project_name,
@@ -5761,6 +5763,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     from . import worker as worker_mod
     worker_mod.register(sub)
+    # 6.2.0: 毎分の見回り（`thth tick`・口座ごとの timer の代わり）。
+    from . import tick as tick_mod
+    tick_mod.register(sub)
     # Meta 計画 段 6: Webhook の購読・取り込み・様子（`thth webhook subscribe|pull|status`）。
     from . import webhook as webhook_mod
     webhook_mod.register(sub)
@@ -6212,7 +6217,7 @@ def _enter_account_workspace(argv) -> int | None:
 
 # 段 6: 名指しの印があっても、名指し無しで打ってよい一番上の命令。括りをまたいで回す常駐と管理者の道具
 # （中で `use_workspace` に入る）と、括りなし（`command_scope.LOCAL`）。ほかは括りの中の物とみなして断る。
-NO_NAME_COMMANDS = frozenset({"maintain", "worker", "approval-worker", "serve-reports", "systemd", "admin"})
+NO_NAME_COMMANDS = frozenset({"maintain", "worker", "tick", "serve-reports", "systemd", "admin"})
 
 
 def _require_workspace_name(argv) -> int | None:

@@ -6,59 +6,17 @@
   - 招待の完了を拾う（`invites.run_once`）
   - 持ち主ごとの要約を Worker へ押し上げ、/activity で頼まれた操作を行う（`activity.run_once`）。
     3.14.0: 同じ sync で鍵の表を押し上げ、thth.me/api/v1 の依頼を行う（`api_requests`・待ちがあれば 2 秒ごと）
-  - Meta の Webhook の通知を取り込む（`webhook.run_due`・Meta 計画 段 6・購読した口座があるときだけ）
+  - Meta の Webhook の通知を取り込む（`webhook.run_due`・Meta 計画 段 6・購読した口座があるときだけ）。
+    取り込んだ口座には起こし札（`thth/wake.py`）を置き、毎分の見回りがすぐ台帳に写す（6.2.0）
   - ディスクの版が動いたら自分で終わる（`worker_version`・systemd が新しい版で起こし直す）
 
 3.13.0 で `approval_jobs`・`thth approval-worker`・`thth-approval-worker.service` から改名した。
-旧名の `thth approval-worker` は alias として残す（deprecated・3.12.0 以前の unit がそれで起こす）。
-
-3.12.0 までに作られた承認 job（`state/<口座>/approval-jobs/*.json`）は、起動時に
-`status: expired` に書き換えて残す（消さない・記録として）。
+旧名の alias と、3.12.0 までの承認 job を起動時に期限切れにする処理は 6.2.0 で外した（3.13.0 から
+起動のたびに走り、読める job は済んでいる・設計 起こし方 §7-1 の L17）。
 """
-import json
 import os
 import time
 from pathlib import Path
-from . import accounts, relay, server_files
-
-TERMINAL = frozenset(('completed','failed','unknown','expired'))
-# 3.13.0 で承認ページを外したので期限切れにした、の印。
-REMOVED_REASON = 'approval_page_removed'
-
-
-def directory(account):
-    """3.12.0 までの承認 job の置き場（読むのは起動時の `expire_leftover_jobs` だけ）。"""
-    if not accounts.name_is_safe(account): raise ValueError('invalid_account')
-    return Path(accounts.state_dir_for(account))/'approval-jobs'
-
-
-def expire_leftover_jobs():
-    """残っている承認 job のうち終わっていないものを `expired` にする。戻り値は書き換えた数。
-
-    消さない。読めないものは触らない（記録として残す）。何度呼んでも同じ結果。
-    """
-    changed=0
-    for account in accounts.list_account_names():
-        try:
-            path=directory(account)
-            if not path.is_dir(): continue
-            with server_files.directory(path,private=True) as fd:
-                names=sorted(os.listdir(fd))
-                for name in names:
-                    if not name.endswith('.json') or not relay.OPAQUE.fullmatch(name[:-5]): continue
-                    try:
-                        with server_files.lock_at(fd,name[:-5]+'.lock'):
-                            raw=server_files.read_at(fd,name,private=True)
-                            job=json.loads(raw)
-                            if type(job) is not dict or job.get('status') in TERMINAL: continue
-                            job.update(status='expired',reason=REMOVED_REASON)
-                            server_files.replace_at(fd,name,server_files.encode(job),expected=raw,private=True)
-                            changed+=1
-                    except (OSError,ValueError,RecursionError):
-                        continue
-        except (OSError,ValueError):
-            continue
-    return changed
 
 
 _LAST_REFUSED={}   # 資格のファイルの道 → 前の一巡で落ちていた行（括り・レーン → 行）
@@ -131,8 +89,6 @@ def command(args):
     if not args.once: worker_version.record_start(start)
     checked=time.monotonic()
     try:
-        # 3.13.0: 承認ページは無い。残っている承認 job は期限切れにして残す。
-        expire_leftover_jobs()
         while True:
             run_once(args.credentials)
             if args.once: return 0
@@ -147,14 +103,8 @@ def command(args):
         print('worker_unavailable',file=sys.stderr);return 2
 
 
-# 旧名（deprecated）。3.12.0 以前の unit（thth-approval-worker.service）はこれで起こす。
-DEPRECATED_NAME = 'approval-worker'
-
-
 def register(sub):
-    for name,text in (('worker','招待の完了・/activity の要約と操作・安全装置を回す常駐（管理者の常駐 process）'),
-                      (DEPRECATED_NAME,'旧名（deprecated）: thth worker と同じ')):
-        parser=sub.add_parser(name,help=text)
-        parser.add_argument('--credentials',required=True)
-        parser.add_argument('--once',action='store_true',help='1 巡だけ検査する')
-        parser.set_defaults(func=command)
+    parser=sub.add_parser('worker',help='招待の完了・/activity の要約と操作・安全装置を回す常駐（管理者の常駐 process）')
+    parser.add_argument('--credentials',required=True)
+    parser.add_argument('--once',action='store_true',help='1 巡だけ検査する')
+    parser.set_defaults(func=command)

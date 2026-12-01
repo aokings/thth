@@ -203,8 +203,8 @@ def change_scheduled(account, value, *, by) -> dict:
     """台帳の `scheduled`（timer に載せるか）を変える（**運営者の CLI だけ**・10/15・点検 §B-21）。
 
     招待の口座は `scheduled: false` で作られ、予約と猶予が `schedule_unavailable` で断られる。
-    それまでは ssh で JSON を手で書き換えるしかなかった。`true` にしても timer の unit は
-    置かれないので、置き方（`thth systemd <口座>`）を表示で言う。`false` に戻すときは、
+    それまでは ssh で JSON を手で書き換えるしかなかった。6.2.0 から unit は口座ごとに置かず、毎分の
+    見回り（`thth tick`）が `scheduled` を読む（変えた次の分から効く）。`false` に戻すときは、
     猶予（`hold_minutes`）が 1 以上なら断る（刻んだ原稿が黙って出なくなる・裁定 (b)）。
     MCP・遠くの道（`thth.me`）からは変えられない（`KEYS` に無いので `change()` が断る）。
     """
@@ -754,14 +754,10 @@ def show_changes(results) -> int:
         else:
             print(f"{row['account']}: {row['key']} は既に {row['after']} です（変えていません）")
         if row["key"] == "scheduled" and row["after"] is True:
-            name = row["account"]
-            print(f"  timer を置くまで予約は出ません（VM・管理者）: thth systemd {name} | sudo tee "
-                  f"/etc/systemd/system/thth@{name}.timer && sudo systemctl daemon-reload && "
-                  f"sudo systemctl enable --now thth@{name}.timer")
+            # 6.2.0: 台帳の `scheduled` だけが真実（口座ごとの unit を置かない・設計 起こし方 L6）。
+            print("  毎分の見回り（thth tick）が次の分から予約を見ます（口座ごとの timer は置きません）")
         elif row["key"] == "scheduled" and row["changed"]:
-            name = row["account"]
-            print(f"  timer を外す（VM・管理者）: sudo systemctl disable --now thth@{name}.timer。"
-                  f"採集は thth systemd {name} --collect-only の timer で")
+            print("  見回りは予約を出さず、数字の採取だけを続けます（口座ごとの timer は要りません）")
     return 0
 
 

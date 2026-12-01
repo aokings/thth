@@ -31,11 +31,12 @@ SOURCE_APP_REPO = "app_repo"  # app repo の accounts/（**互換・1 版だけ*
 LEGACY_WARNING = ("台帳が repo の中にあります。"
                   "`thth account migrate` で外へ出してください")
 
+# 6.2.0: `ping`・`timeout`・`dry_run_env`（watchtower の `wt-run` の名残）は必須から外した（設計 起こし方 L18）。
+# 書いてある台帳は断らない（読む所の無い欄はそのまま残る）。`timeout` ははてな・WordPress の口だけが読む（任意）。
 REQUIRED_FIELDS = [
     "account", "project", "media", "handle", "repo_dir", "queue_dir",
     "replies_dir", "quiet_hours", "min_interval_hours", "collect_days",
-    "hashtags", "stale_days", "env", "token", "ping", "timeout",
-    "dry_run_env", "production",
+    "hashtags", "stale_days", "env", "token", "production",
 ]
 
 

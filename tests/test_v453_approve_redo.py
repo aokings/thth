@@ -307,5 +307,5 @@ def test_wrapperが名指し無しにmainを付けるのは期限の版まで():
     assert version < tuple(int(x) for x in m.groups()), (
         "版が期限に届いた。2 つ目の括りを開く前に、ラッパの「名指しが無ければ main」を外す（レーンは鍵の道か THTH_WS で名指し）")
     from thth import cli
-    listed = re.search(r"maintain\|worker\|approval-worker\|serve-reports\|systemd\|admin\)", WRAPPER.read_text())
+    listed = re.search(r"maintain\|worker\|tick\|serve-reports\|systemd\|admin\)", WRAPPER.read_text())
     assert listed and set(listed.group(0).rstrip(")").split("|")) == set(cli.NO_NAME_COMMANDS)
