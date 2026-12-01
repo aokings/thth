@@ -257,3 +257,25 @@ def test_軽い4_confirm_fileでも置けない束を断り確定した原稿を
     assert got["autoset"] and got["autoset"][0]["by"] == "2026-09-16"
     placed = {row["file"]: row["placed_at"] for row in autoset.load(ACCOUNT)["items"].values()}
     assert sorted(placed) == ["w6-01.md", "w6-02.md", "w6-03.md"] and all(placed.values())
+
+
+# ================================================================== 軽い 5. 置けないままが続いたら知らせる
+
+def test_軽い5_承認から30分たっても置いていなければboardのstuckに黄(acct2, monkeypatch):
+    from thth import report
+    cfg = _cfg(2)
+    for i in range(1, 4):
+        _write(acct2["queue_dir"], f"w6-{i:02d}.md", by="2026-09-16")
+    _write(acct2["queue_dir"], "w6-00.md", by="2026-09-16", not_after="2026-09-09T09:00:00+09:00")
+    files = _files(acct2["queue_dir"])
+    # 承認（09-08 12:00）から 30 分の内は言わない。
+    early = datetime.datetime(2026, 9, 8, 12, 20, tzinfo=jst.JST)
+    assert autoset.stuck_row(ACCOUNT, cfg, files, now=early) is None
+    # 口座の回の置き方が落ち続けた（控えに行が無いまま）。
+    row = report._autoset_stuck(ACCOUNT, cfg, files, NOW)
+    assert row is not None and row["code"] == autoset.UNPLACED and row["level"] == "yellow", row
+    assert row["since"] == "2026-09-08T12:00:00+09:00" and "w6-01.md" in row["files"]
+    assert "--replace" in row["fix"]
+    # 置けたら消える。止められている原稿（not_after 切れ）は枠を取らないが、置いていないとは言わない。
+    autoset.maintain(ACCOUNT, cfg, files, now=NOW)
+    assert autoset.stuck_row(ACCOUNT, cfg, files, now=NOW) is None

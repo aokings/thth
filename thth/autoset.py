@@ -1178,6 +1178,35 @@ def passed_view(account: str, account_cfg: dict, files, *, now) -> list:
     return out
 
 
+# 承認からこれだけたっても置いていなければ board の stuck に黄（監査 6.2.0 の軽い 5）。
+UNPLACED_AFTER = datetime.timedelta(minutes=30)
+
+
+def unplaced_view(account: str, account_cfg: dict, files, *, now) -> list:
+    """承認から `UNPLACED_AFTER` たっても置いた控えに行が無い原稿（`{"file","since"}`・読むだけ）。
+
+    select が時刻のほかの理由で止めている原稿（控えの `blocked`）と、出し切りを過ぎた原稿は数えない（ほかの知らせ
+    が言う）。口座の回の置き方が例外で落ち続けると、ここに溜まる。"""
+    if account_problem(account_cfg) is not None:
+        return []
+    now = jst.to_jst(now)
+    data = load(account)
+    out = []
+    for qf, _key, _spec in _open_autoset(files, account):
+        fm = qf.front_matter
+        if deadline_passed(fm, account_cfg, now):
+            continue
+        row = (data.get("items") or {}).get(key_of(qf.path))
+        if row is not None and row.get("sha") == fm.get("approved_sha"):
+            continue  # 置いた・置き切れなかった・止められている（どれも行がある）
+        at = jst.parse(fm.get("approved_at")) if isinstance(fm.get("approved_at"), str) else None
+        if at is None or now - at < UNPLACED_AFTER:
+            continue
+        out.append({"file": os.path.basename(qf.path), "since": jst.iso(at)})
+    out.sort(key=lambda r: (r["since"], r["file"]))
+    return out
+
+
 def _names(rows, key="file") -> str:
     names = [row[key] for row in rows]
     return "・".join(names[:3]) + (f" ほか {len(names) - 3} 本" if len(names) > 3 else "")
@@ -1205,6 +1234,16 @@ def stuck_row(account: str, account_cfg: dict, files, *, now) -> dict | None:
                         f"置き直すなら thth autoset {account} --replace"),
                 "better": "1 日の上限（daily_max_posts）か最短の間隔を見直すと、同じ期間に置ける本数が増えます",
                 "level": "yellow", "files": [name for row in tight for name in row["files"]]}
+    unplaced = unplaced_view(account, account_cfg, files, now=now)
+    if unplaced:
+        return {"code": UNPLACED, "since": unplaced[0]["since"],
+                "what": (f"承認から {int(UNPLACED_AFTER.total_seconds() // 60)} 分たっても、オートセットの原稿 "
+                         f"{len(unplaced)} 本の時刻を置いていません（{_names(unplaced)}）。口座の回の置き方が"
+                         "続けて落ちているかもしれません"),
+                "fix": (f"thth autoset {account} --replace で今すぐ置き直す。置けなければ口座の回の行"
+                        "（journalctl -u thth-tick.service）の「オートセットの置き方に失敗しました」を見てください"),
+                "better": "thth approve --confirm で確定すると、その場で置いて日ごとの本数を見せます",
+                "level": "yellow", "files": [row["file"] for row in unplaced]}
     return None
 
 
