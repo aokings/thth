@@ -525,14 +525,15 @@ def test_P2_4_boardの1語が3つに分かれる(monkeypatch, capsys, 要求, �
 from thth import systemd_gen  # noqa: E402
 
 
-def test_P2_5_同席専用の採集は見回りが起こす(isolated_account_factory, monkeypatch):
-    """6.2.0: 採集だけの timer（thth-collect@）はやめ、見回りが `scheduled: false` の口座も採集で起こす。
-    口座の回は `--why collect` で起き、投稿の段は通らない。"""
+def test_P2_5_予約しない口座は見回りが起こさない(isolated_account_factory, monkeypatch):
+    """6.1.2: 採集だけの timer（thth-collect@）の生成はやめた。見回りは `scheduled: true` の口座だけを回す
+    （監査 6.1.2 の危ない 2: 店・審査の試し・個人の口座に自動の採取を始めない）。
+    置いてある `thth-collect@` の timer は `thth collect` を打つのでそのまま動く。"""
     from thth import tick
     account = isolated_account_factory(name="solo-bluesky", media="bluesky",
                                         handle="x.bsky.social", scheduled=False)
     names = [entry["name"] for entry in tick.entries()]
-    assert account["name"] in names
+    assert account["name"] not in names
 
 
 def test_P2_5_CLIはcollect_onlyを前向きに断る(isolated_account_factory):
