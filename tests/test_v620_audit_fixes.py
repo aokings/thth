@@ -220,3 +220,40 @@ def test_軽い3_夜の始まりが0時を越える口座の出し切りは出�
     assert found.times and all(at < midnight for at in found.times.values()), sorted(found.times.values())
     # ふつうの夜（22:00〜）はこれまでどおり夜の始まり。
     assert autoset.deadline_for(by, _cfg(0)) == datetime.datetime(2026, 9, 12, 22, 0, tzinfo=jst.JST)
+
+
+# ================================================================== 軽い 4. --confirm-file の道
+
+@pytest.fixture
+def acct2(isolated_account_factory):
+    return isolated_account_factory(ACCOUNT, quiet_hours=["22:00", "06:00"], min_interval_hours=2,
+                                    post_jitter_minutes=25, daily_max_posts=8)
+
+
+def _digest(capsys, path):
+    import json
+    from thth import cli
+    rc = cli.main(["approve", path, "--json"])
+    out = capsys.readouterr()
+    assert rc == 1, out.out + out.err
+    return json.loads(out.out)["files"][0]["digest"]
+
+
+def test_軽い4_confirm_fileでも置けない束を断り確定した原稿をその場で置く(acct2, capsys, tmp_path):
+    import json
+    from thth import cli
+    ok = [_write(acct2["queue_dir"], f"w6-{i:02d}.md", by="2026-09-16", status="draft") for i in range(1, 4)]
+    # 1 日 8 本の口座に、明日までで 20 本（置き切れない束）。
+    tight = [_write(acct2["queue_dir"], f"t6-{i:02d}.md", by="2026-09-10", status="draft") for i in range(1, 21)]
+    lines = [f"{path} {_digest(capsys, path)}" for path in ok + tight]
+    source = tmp_path / "confirm.txt"
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rc = cli.main(["approve", "--confirm-file", str(source), "--by", "テスト", "--json"])
+    out = capsys.readouterr()
+    assert rc == 1, out.out + out.err  # 断った行がある
+    got = json.loads(out.out)
+    assert sorted(os.path.basename(row["file"]) for row in got["files"]) == ["w6-01.md", "w6-02.md", "w6-03.md"]
+    assert len(got["refused"]) == 20 and all(autoset.WINDOW_TOO_SMALL in row["reason"] for row in got["refused"])
+    assert got["autoset"] and got["autoset"][0]["by"] == "2026-09-16"
+    placed = {row["file"]: row["placed_at"] for row in autoset.load(ACCOUNT)["items"].values()}
+    assert sorted(placed) == ["w6-01.md", "w6-02.md", "w6-03.md"] and all(placed.values())

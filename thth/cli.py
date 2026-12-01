@@ -1376,7 +1376,7 @@ def _approve_confirm_file(args) -> int:
               + " / ".join(repos) + "。1 本も確定していません。", file=sys.stderr)
         return 1
 
-    approved, remaining, stopped = [], [], None
+    approved, remaining, stopped, autoset_placed = [], [], None, []
     pushed, push_err, approved_at, repo_dir = True, "", None, (repos[0] if repos else None)
     if repo_dir is not None:
         repo_lock = lock_mod.AccountLock(accounts_mod.repo_lock_path_for(repo_dir))
@@ -1419,6 +1419,9 @@ def _approve_confirm_file(args) -> int:
                                                   f"thth approve {t['path']} で本文を見直してください"})
                         continue
                     checked.append((t, one))
+                # 6.2.0（監査 6.2.0 の軽い 4）: オートセットの原稿は --confirm と同じく、出し切り日までに置けるかを
+                # 先に見る。置けない束の原稿だけを断る（ほかは進める）。
+                checked = _autoset_confirm_file_check(checked, refused, synced_sha)
                 # 断った本があっても、合った本は進める（1 本の違いで全部を止めない）。
                 proceed = checked
                 approved_at = jst.iso()
@@ -1441,13 +1444,34 @@ def _approve_confirm_file(args) -> int:
                     approved.append((t, one))
                 if approved:
                     _clear_pending([one for _, one in approved], repo_dir)
+                    # 6.2.0（監査 6.2.0 の軽い 4）: 確定したオートセットの原稿をその場で置く（--confirm と同じ）。
+                    autoset_placed = _autoset_place([one for _, one in approved], synced_sha)
         finally:
             repo_lock.release()
 
     # 4.3: 時刻の過ぎた返信は、承認したその場で送る（台帳に書けた本だけ・timer と同じ道）。
     sent_now = _send_due_replies([one for _, one in approved]) if approved else []
     return _report_confirm_file(args, approved_by, approved_at, repo_dir, approved, refused,
-                                remaining, stopped, pushed, push_err, sent_now=sent_now)
+                                remaining, stopped, pushed, push_err, sent_now=sent_now,
+                                autoset_placed=autoset_placed)
+
+
+def _autoset_confirm_file_check(checked: list, refused: list, synced_sha) -> list:
+    """`--confirm-file` の行のうち、出し切り日までに置けない束（と見込みを作れない原稿）を断りに回す。"""
+    if not any(one.get("autoset") for _t, one in checked):
+        return checked
+    _autoset_previews([one for _t, one in checked], synced_sha)
+    kept = []
+    for t, one in checked:
+        view = one.get("autoset_view")
+        if one.get("autoset") and (view is None or view.get("problem")):
+            reason = (view["text"] if view is not None else
+                      "オートセットの見込みを作れません（口座の台帳か原稿の publish_by を読めません）。"
+                      f"thth approve {t['path']} で 1 段目を打つと、何が足りないかを出します")
+            refused.append({"line": t["line"], "file": t["path"], "reason": reason})
+            continue
+        kept.append((t, one))
+    return kept
 
 
 def _send_due_replies(prepared: list) -> list:
@@ -1477,7 +1501,7 @@ def _send_due_replies(prepared: list) -> list:
 
 
 def _report_confirm_file(args, approved_by, approved_at, repo_dir, approved, refused,
-                         remaining, stopped, pushed, push_err, sent_now=()) -> int:
+                         remaining, stopped, pushed, push_err, sent_now=(), autoset_placed=()) -> int:
     """`--confirm-file` の結果: 通った本・断った本・止まった所と残りの命令。"""
     refused = sorted(refused, key=lambda row: row["line"])
     commands = [_confirm_command(t["path"], t["digest"], approved_by) for t in remaining]
@@ -1494,12 +1518,17 @@ def _report_confirm_file(args, approved_by, approved_at, repo_dir, approved, ref
                      "pushed": None,
                      "push_error": None, "stopped": stopped,
                      "remaining_commands": commands,
-                     "sent_now": list(sent_now)})
+                     "sent_now": list(sent_now),
+                     # 6.2.0: オートセットで置いた結果（束ごとの日ごとの本数）。オートセットが無ければ鍵ごと無し。
+                     **({"autoset": list(autoset_placed)} if autoset_placed else {})})
     else:
         if approved:
             print(f"承認しました: {len(approved)} 本（{approved_by}）")
             for _t, one in approved:
-                print(f"  {os.path.basename(one['path'])} — {one['publish_at']}")
+                when = one['publish_at']
+                if one.get("autoset"):
+                    when = f"{(one['autoset'] or {}).get('publish_by')} までに出し切る（日と時刻は THTH が置く）"
+                print(f"  {os.path.basename(one['path'])} — {when}")
             for line in core.due_replies_lines(sent_now):
                 print(line)
         if stopped:
