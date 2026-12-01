@@ -1819,6 +1819,19 @@ def _autoset_summaries(prepared: list) -> list:
     return out
 
 
+def _repo_rel(one: dict) -> str | None:
+    """1 段目の原稿の repo の中の相対パス（`approval_ledger.rel_key`・口座の repo の外なら None）。"""
+    from . import approval_ledger
+    try:
+        repo_dir = accounts_mod.load_account(one["account"]).get("repo_dir")
+    except Exception:  # noqa: BLE001 — 読めなければ原稿の置き場の git の根で引く
+        repo_dir = None
+    try:
+        return approval_ledger.rel_key(one["path"], repo_dir if isinstance(repo_dir, str) and repo_dir else None)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str = "",
                       pending_saved: bool | None = None, gate_note: str | None = None) -> None:
     """一段目: **出す本文をすべて全文表示する**。原稿は書き換えない（確定待ちの控えだけ
@@ -1841,7 +1854,9 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
                      "not_until_confirmed": True,
                      "note": f"{NOT_UNTIL_CONFIRMED}（--confirm {bundle} を付けて実行してください）",
                      "pending_recorded": pending_saved,
-                     "files": [{"file": one["path"], "account": one["account"],
+                     # `rel`（6.2.0・監査 6.1.1 の軽い 2）: repo の中の相対パス。承認の画面は 2 段目にこれを渡す
+                     # （遠くの道は口座の repo の中の名前だけを受ける・`file` は VM の絶対パス）。
+                     "files": [{"file": one["path"], "rel": _repo_rel(one), "account": one["account"],
                                 "publish_at": one["publish_at"], "topic": one["topic"],
                                 "reply_to": one.get("reply_to"),
                                 "reply_to_file": one.get("reply_to_file"),
@@ -5271,6 +5286,8 @@ def _map_project_name(value: str) -> str:
 
 
 # 6.1.2: 口座ごとの timer をやめた（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §7-1）。
+# 符丁は目録 `thth/refusal_catalog_part_v620.py` に載せる（6.2.0・監査 6.1.2 の軽い 4）。
+TIMER_REFUSALS = ("per_account_timer_retired",)
 PER_ACCOUNT_TIMER_RETIRED = (
     "per_account_timer_retired: 口座ごとの timer（thth@<口座>.timer・thth-collect@<口座>.timer）は 6.1.2 でやめました。"
     "なぜ: 毎分の見回り 1 本（thth tick）が、用のある口座だけをその分に起こします（出る時刻が 10 分刻みに丸まらない・"

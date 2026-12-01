@@ -177,6 +177,12 @@ def held_items_for_account(account_name: str, account_cfg: dict, *, now) -> list
     return select_mod.held_items(result, files, now)
 
 
+_KEEP_GATE = object()
+# 重なった予約を起こす歩幅（6.2.0・監査 6.1.2 の軽い 12）。口座ごとの 10 分の timer のころと同じ。
+POST_STRIDE = datetime.timedelta(minutes=10)
+STRIDE_WHY = "stride"
+
+
 def next_post_plan(account_name: str, account_cfg: dict, *, now) -> tuple:
     """次に出せる時刻とその理由（6.1.2・`state/<口座>/next.json` の `post_at`・`post_why`）。**読むだけ**。
 
@@ -210,9 +216,10 @@ def next_post_plan(account_name: str, account_cfg: dict, *, now) -> tuple:
     if accounts_mod.repo_state(account_cfg) != accounts_mod.REPO_NONE:
         tree_sha = writeback.upstream_sha(account_cfg.get("repo_dir"))
         files = list_queue_files(account_cfg, tree_sha=tree_sha)
+        last_at = last_post_at(files, account_name)
         result = select_mod.select_one(
             files, account_name=account_name, account_cfg=account_cfg, now=now,
-            last_post_at=last_post_at(files, account_name),
+            last_post_at=last_at,
             recent_texts=select_mod.recent_posted_texts(files, account_name=account_name,
                                                         media=account_cfg["media"], now=now))
         at, why = result.next_at, result.next_why
@@ -224,15 +231,32 @@ def next_post_plan(account_name: str, account_cfg: dict, *, now) -> tuple:
                     at, why = window.next_at(reason), "reply_window"
             elif not article_media.is_article_account(account_cfg):
                 from . import post_gate
-                found = post_gate.check(account_name, account_cfg, now=now)
+                found = post_gate.check(account_name, account_cfg, now=now,
+                                        urgent=queuefile.is_urgent(result.chosen.front_matter))
                 if found is not None:
                     at, why = found["next_at"], found["reason"]
+                elif last_at is not None and last_at + POST_STRIDE > now:
+                    # 6.2.0（監査 6.1.2 の軽い 12）: 同じ時刻に重なった予約は、前の投稿から 10 分の歩幅で起こす
+                    # （口座ごとの 10 分の timer のころの歩幅・関門の連投の柵の手前で止まり、直後の `thth send` で
+                    # 口座が止まらない）。時刻前の予約（人が数分ずつ離して組んだ物）は早めない・遅らせない。
+                    at, why = last_at + POST_STRIDE, STRIDE_WHY
         if at is not None:
             candidates.append((at, why))
         from . import threadthrow as threadthrow_mod
         try:
             if threadthrow_mod.has_bundle_files(account_cfg):
-                for _rel, bundle_at in threadthrow_mod.pending_bundles(account_cfg, tree_sha=tree_sha):
+                gate = _KEEP_GATE
+                for _rel, bundle_at, started in threadthrow_mod.pending_bundles(account_cfg, tree_sha=tree_sha,
+                                                                                with_started=True):
+                    if bundle_at <= now and not started:
+                        # 6.2.0（監査 6.1.2 の軽い 5）: 始めていない束の根は 1 本の原稿と同じ関門に掛かる。関門の
+                        # 明ける時刻を重ねる（重ねないと、待つ束のために毎分起こし続ける）。
+                        if gate is _KEEP_GATE:
+                            from . import post_gate
+                            gate = post_gate.check(account_name, account_cfg, now=now)
+                        if gate is not None:
+                            candidates.append((gate["next_at"], gate["reason"]))
+                            continue
                     candidates.append((bundle_at, "future" if bundle_at > now else "due"))
         except Exception:  # noqa: BLE001 — 読めなければ全件の見直しが拾う
             pass
@@ -440,6 +464,9 @@ def throw_once(account_name: str, *, production_flag: bool = False,
     bundle_results = threadthrow_mod.run_for_account(
         account_name, adapter_factory=adapter_factory, now=now, log=log,
         production=(bool(account_cfg.get('production')) and production_flag))
+    # 6.2.0（監査 6.1.2 の軽い 5）: 関門で根を待たせた束は結果に数えない。待つ束のために、口座の 1 本の原稿と返信を
+    # 止めない（ふつうの道へ進む・1 本の原稿は同じ関門がまた待たせる・返信は返信の窓が数える）。
+    bundle_results = [r for r in bundle_results if not getattr(r, "gate_wait", False)]
     if bundle_results:
         last = bundle_results[-1]
         published = [r for r in bundle_results if r.action == "published"]
@@ -1468,7 +1495,7 @@ def _post_gate(account_name, account_cfg, state_dir, run_id, mode, chosen, now, 
     """出す直前の関門（`post_gate.check`）。通せば None、待たせるなら `GATE_ACTION` の結果。"""
     from . import post_gate
     at = jst.to_jst(now) if now is not None else jst.now_jst()
-    found = post_gate.check(account_name, account_cfg, now=at)
+    found = post_gate.check(account_name, account_cfg, now=at, urgent=queuefile.is_urgent(chosen.front_matter))
     name = os.path.basename(chosen.path)
     if found is None:
         post_gate.clear(state_dir, name)

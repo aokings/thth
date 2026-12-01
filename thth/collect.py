@@ -249,6 +249,117 @@ def _has_unpushed_commit(repo_dir: str) -> bool:
         return False
 
 
+# 採取の置き場が repo の `.gitignore` で無視されているとき（6.2.0・`docs/依頼_music-research_返信の置き場_2026-12-01.md`）。
+# 符丁は目録 `thth/refusal_catalog_part_v620.py` に載せる（棚卸し `tools/count_refusals.py` が名の REFUSALS で拾う）。
+IGNORED_REFUSALS = ("collect_dir_gitignored",)
+IGNORED_CODE = IGNORED_REFUSALS[0]
+IGNORED_STATE = "collect_ignored.json"
+_DATA_KEYS = ("insights_posts", "insights_account", "replies", "inbox", "engagements")
+
+
+def _ignored_rels(repo_dir: str, rels: list) -> set:
+    """`rels`（repo の中の相対パス）のうち `.gitignore` で無視されている物。見られなければ空（今までどおり送る）。"""
+    if not rels:
+        return set()
+    got = _git(repo_dir, ["check-ignore", "--", *rels])
+    if got.returncode not in (0, 1):
+        return set()
+    return {line.strip() for line in got.stdout.splitlines() if line.strip()}
+
+
+def allow_target(dirs: list) -> str:
+    """許す置き場（`.gitignore` に足す行の行き先）。1 つなら親（`data/sns/replies` → `data/sns`）、
+    いくつかなら共通の親（`data/sns/insights/posts`・`data/sns/replies` → `data/sns`）。"""
+    clean = [d.strip("/") for d in dirs if d and d.strip("/")]
+    if not clean:
+        return ""
+    if len(clean) == 1:
+        return os.path.dirname(clean[0]) or clean[0]
+    common = os.path.commonpath(clean).replace(os.sep, "/")
+    return common or clean[0].split("/", 1)[0]
+
+
+def allow_lines(target: str) -> list:
+    """`/*` で全部を無視する形の `.gitignore` で、`target`（例 `data/sns`）だけを許す行。
+
+    `data/sns` → `!/data/`・`/data/*`・`!/data/sns/`（途中の置き場のほかの物は無視のまま）。"""
+    parts = [p for p in target.strip("/").split("/") if p]
+    lines = []
+    for i in range(len(parts)):
+        prefix = "/".join(parts[:i + 1])
+        lines.append(f"!/{prefix}/")
+        if i < len(parts) - 1:
+            lines.append(f"/{prefix}/*")
+    return lines
+
+
+def ignored_message(account_name: str, dirs: list, rule: str | None) -> str:
+    """前向きな断りの 1 行（なぜ・通すには・もっと良く・`docs/原則_前向きな断り.md`）。"""
+    target = allow_target(dirs)
+    lines = allow_lines(target)
+    where = "・".join(dirs)
+    return (f"{IGNORED_CODE}: {account_name} の採取の置き場 {where} が repo の .gitignore で無視されているので、"
+            "採ったものを repo に載せられません"
+            + (f"（当たった行 {rule}）" if rule else "")
+            + "。採ったものは repo の作業木に残しました（消していません・投稿は止めていません）。"
+            f"通すには: repo の .gitignore に {'  '.join(lines)} の {len(lines)} 行を足して commit・push してください"
+            "（次の採取の回が、残っている分をまとめて載せます）。"
+            f"もっと良く: 許すのは {target}/ だけにすると、ほかのデータは今までどおり手元に残せます"
+            "（台帳の replies_dir は data/sns/replies のままがほかの project と揃います）。"
+            "この知らせは置き場が許されるまで繰り返しません")
+
+
+def _ignored_dirs(repo_dir: str, account_cfg: dict, account_name: str, ignored: set) -> list:
+    """無視されたファイルが入っている採取の置き場（repo の中の相対パス）。"""
+    dirs = accounts_mod.data_dirs(account_cfg, account_name)
+    root = os.path.realpath(repo_dir)
+    out = []
+    for key in _DATA_KEYS:
+        if key not in dirs:
+            continue
+        rel_dir = os.path.relpath(os.path.realpath(dirs[key]), root).replace(os.sep, "/")
+        if rel_dir == os.pardir or rel_dir.startswith(os.pardir + "/"):
+            continue
+        if any(p == rel_dir or p.startswith(rel_dir + "/") for p in ignored) and rel_dir not in out:
+            out.append(rel_dir)
+    if not out:
+        out = sorted({os.path.dirname(p) or p for p in ignored})
+    return out
+
+
+def _note_ignored(repo_dir: str, account_cfg: dict, account_name: str, ignored: set, *, log) -> None:
+    """無視された置き場を 1 回だけ言う（同じ置き場のままなら黙る・`state/<口座>/collect_ignored.json`）。"""
+    state_path = os.path.join(accounts_mod.state_dir_for(account_name), IGNORED_STATE)
+    if not ignored:
+        try:
+            os.unlink(state_path)
+        except OSError:
+            pass
+        return
+    dirs = _ignored_dirs(repo_dir, account_cfg, account_name, ignored)
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            before = json.load(f).get("dirs")
+    except (OSError, ValueError, AttributeError):
+        before = None
+    # 前に言った置き場の内なら黙る（回ごとに触る置き場が違っても繰り返さない）。新しい置き場が増えたら言い直す。
+    if isinstance(before, list) and set(dirs) <= set(before):
+        return
+    if isinstance(before, list):
+        dirs = sorted(set(dirs) | {d for d in before if isinstance(d, str)})
+    rule = None
+    probe = _git(repo_dir, ["check-ignore", "-v", "--", sorted(ignored)[0]])
+    if probe.returncode == 0 and probe.stdout.strip():
+        rule = probe.stdout.strip().split("\t", 1)[0]
+    log(ignored_message(account_name, dirs, rule))
+    try:
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"dirs": dirs, "since": jst.iso()}, f, ensure_ascii=False)
+    except OSError:
+        pass  # 控えが書けなければ次の回もまた言う（黙って失うよりよい）
+
+
 def _undo_local_commit(repo_dir: str) -> bool:
     """直前の commit を取り消して、中身を作業ツリーに戻す（`reset --soft`）。
 
@@ -1827,9 +1938,17 @@ def _collect_entry(account_name: str, *, adapter, now, log, info: dict, wait=0) 
         all_touched = sorted({os.path.realpath(p) for p in
                               [*result["touched"], *engagement_paths, *leftovers]})
 
-        if all_touched:
-            rel = [os.path.relpath(os.path.realpath(p), os.path.realpath(repo_dir))
-                   for p in all_touched]
+        rel = [os.path.relpath(os.path.realpath(p), os.path.realpath(repo_dir)) for p in all_touched]
+        # 6.2.0: 置き場が repo の .gitignore で無視されていれば、push の失敗を毎回出さず、前向きな断りを 1 回だけ出す
+        # （`docs/依頼_music-research_返信の置き場_2026-12-01.md`）。無視されていない分は今までどおり載せる。
+        ignored = _ignored_rels(repo_dir, rel)
+        if rel:
+            # 載せる物がある回だけ控えを動かす（何も採らなかった回で控えを消すと、次の回にまた言ってしまう）。
+            _note_ignored(repo_dir, account_cfg, account_name, ignored, log=log)
+        if ignored:
+            info["ignored"] = sorted(ignored)
+            rel = [r for r in rel if r not in ignored]
+        if rel:
             pushed, push_err = writeback.commit_and_push(
                 repo_dir, rel_path=rel,
                 message=f"収集: {len(rel)} ファイル（{account_name}）")

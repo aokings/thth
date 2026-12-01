@@ -113,10 +113,20 @@ def timer_units(account_name: str) -> tuple[str, str]:
     return ("thth-tick.timer", "thth-maintain.timer")
 
 
-def _timer_state(account_name: str) -> dict:
-    """systemd の timer の状態。**この機械に systemd が無ければ「判らない」。**"""
+# 見回りが回さない口座（`scheduled: false`）の timer の行の値（6.2.0・監査 6.1.2 の軽い 1）。
+NOT_DRIVEN = {"enabled": "disabled", "active": "inactive"}
+
+
+def _timer_state(account_name: str, account_cfg: dict | None = None) -> dict:
+    """この口座を起こす timer の状態。**この機械に systemd が無ければ「判らない」。**
+
+    6.2.0（監査 6.1.2 の軽い 1）: 行の意味は口座ごと。見回り（`thth-tick.timer`）は予約で出す口座（`scheduled: true`）
+    だけを回すので、`scheduled: false` の口座は見回りが動いていても `enabled=disabled active=inactive`（この口座は
+    回らない）と言う。キーと値の型は変えない（hub の在庫の見張り `hub/stock.py` の `TIMER_RE` が読む）。"""
     unit = timer_units(account_name)[0]
     out = {"unit": unit, "known": False, "enabled": None, "active": None}
+    if account_cfg is not None and not account_cfg.get("scheduled", True):
+        return {**out, "known": True, **NOT_DRIVEN}
     if shutil.which("systemctl") is None:
         return out
     enabled = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
@@ -746,7 +756,7 @@ def account_detail(account_name: str, *, now=None, remote: bool = True) -> dict:
         },
         "repo": repo,
         "token": {k: token[k] for k in ("state", "remaining_days", "obtained_at", "message")},
-        "timer": _timer_state(account_name),
+        "timer": _timer_state(account_name, account_cfg),
         "queue": {
             "counts": counts,
             "next_file": os.path.basename(result.chosen.path) if result.chosen else None,

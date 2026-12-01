@@ -52,6 +52,9 @@ class StepResult:
     post_id: str | None = None
     api_diagnostic: dict | None = None
     file: str | None = None
+    # 出す直前の関門（投稿の 1 日の上限・連投の柵）で根を待たせた束（6.2.0・監査 6.1.2 の軽い 5）。`core.throw_once` は
+    # これを結果に数えず、ふつうの道（1 本の原稿・返信）へ進む。束を待たせても口座の投稿と返信を止めない。
+    gate_wait: bool = False
 
 
 def due_bundles(account_cfg: dict, *, now, tree_sha) -> list:
@@ -109,10 +112,11 @@ def due_bundles(account_cfg: dict, *, now, tree_sha) -> list:
     return sorted(out)
 
 
-def pending_bundles(account_cfg: dict, *, tree_sha) -> list:
+def pending_bundles(account_cfg: dict, *, tree_sha, with_started: bool = False) -> list:
     """承認済みで出し切っていない束と、その `publish_at`（6.1.2・`core.next_post_plan`）。読むだけ。
 
     時刻前の束も含める（`due_bundles` は時刻の来た物だけ）。撤回・形の誤り・出さない期限を過ぎた物は外す。
+    `with_started` なら `(rel, publish_at, 始めたか)`（6.2.0: 始めていない束の根は出す直前の関門に掛かる）。
     """
     from . import core as core_mod
     account_name = account_cfg["account"]
@@ -143,7 +147,8 @@ def pending_bundles(account_cfg: dict, *, tree_sha) -> list:
             continue
         if queuefile.not_after_blocks(fm, jst.now_jst()) and (known is None or threadrun.is_finished(known)):
             continue
-        out.append((rel, at))
+        started = known is not None and not threadrun.is_finished(known)
+        out.append((rel, at, started) if with_started else (rel, at))
     return sorted(out)
 
 
@@ -346,7 +351,7 @@ def _locked_step(account_name, account_cfg, rel_path, repo_dir, state_dir, *,
             msg = post_gate.message(os.path.basename(rel_path), found)
             post_gate.note(state_dir, os.path.basename(rel_path), found, now=now)
             log(msg)
-            return StepResult("skipped", None, msg)
+            return StepResult("skipped", None, msg, gate_wait=True)
 
     # **原稿が「公開済み」と言っている段を、実行記録が未着手として扱わない**
     # （再判定 R1・2026-09-12 Codex の受け入れ条件 3）。原稿の `post_id` は

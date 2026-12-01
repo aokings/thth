@@ -263,7 +263,9 @@ function drawCard(){var card=state.card,box=document.getElementById('card'),f=do
 function cardFrom(d){var command=typeof d.command==='string'?d.command:null;
   if(!command||!Object.prototype.hasOwnProperty.call(LABEL,command)||typeof d.confirm!=='string'||!CONFIRM.test(d.confirm))return null;
   var account=typeof d.account==='string'&&ACCOUNT.test(d.account)?d.account:null;
-  var files=Array.isArray(d.files)?d.files.map(function(x){return typeof x==='string'?{file:x}:x;}).filter(function(x){return x&&typeof x.file==='string'&&FILE.test(x.file);}):[];
+  // 1 段目の file は VM の絶対パス。repo の中の相対パス rel があればそれを原稿の名にする（2 段目に渡す名・監査 6.1.1 の軽い 2）。
+  var files=Array.isArray(d.files)?d.files.map(function(x){x=typeof x==='string'?{file:x}:x;
+    return x&&typeof x.rel==='string'&&FILE.test(x.rel)?Object.assign({},x,{file:x.rel}):x;}).filter(function(x){return x&&typeof x.file==='string'&&FILE.test(x.file);}):[];
   if(!account||!files.length)return null;
   // 2 段目の引数は 1 段目と同じにする（Worker が引数の hash で結ぶ）。画面が聞いた 1 段目なら、その引数をそのまま使う。
   var args=state.asked&&state.asked.command===command?state.asked.args:{account:account,files:files.map(function(x){return x.file;})};
