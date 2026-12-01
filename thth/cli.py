@@ -5160,8 +5160,8 @@ def _tick_lines(cell) -> list:
     if not isinstance(cell, dict) or not cell.get("at"):
         return []
     at = jst.parse(cell.get("at"))
-    woke = cell.get("woke") or []
-    line = f"見回り（thth tick）: 最後 {cell['at']}・起こした口座 {len(woke)}"
+    woke = cell.get("woke") if isinstance(cell.get("woke"), int) else 0
+    line = f"見回り（thth tick）: 最後 {cell['at']}・起こした口座の回 {woke}"
     out = []
     if at is not None and jst.now_jst() - at > datetime.timedelta(minutes=3):
         out.append(f"**{line}。3 分より前で止まっています。直し方: systemctl status thth-tick.timer で enable か確かめ、"

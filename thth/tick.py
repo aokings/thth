@@ -321,6 +321,7 @@ def run(*, dry_run=False, log=print, runner=None, clock=time.monotonic, sleep=ti
             print("tick_busy: 前の見回りがまだ居ます（この分は何もしません）", file=sys.stderr)
             return 0
         now = now_fn()
+        started_at = now
         if not dry_run:
             app_check(now, log=log)
         rows = entries()
@@ -351,7 +352,7 @@ def run(*, dry_run=False, log=print, runner=None, clock=time.monotonic, sleep=ti
                         continue
                     runner.offer(entry, whys)
         try:
-            _write_json("last.json", {"at": jst.iso(now_fn()), "started_at": jst.iso(now), "woke": woke,
+            _write_json("last.json", {"at": jst.iso(now_fn()), "started_at": jst.iso(started_at), "woke": woke,
                                       "repo_failures": repo_failures()})
         except OSError:
             pass

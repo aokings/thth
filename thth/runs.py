@@ -94,7 +94,9 @@ SPARSE_FIELDS = ["remote_state", "inflight_resolution", "goal",
                  "permission",
                  # Conversions API for Business Messaging に送った出来事の種類（`thth dm event`・静的な語だけ・
                  # 相手の id は入れない。件数は `n`）。
-                 "event_type"]
+                 "event_type",
+                 # 6.2.0: 出す直前の関門で待たせた理由（`daily_limit`・`burst`）と、待ちの明ける時刻。
+                 "post_gate", "next_at"]
 # **値があるときだけ出す dict の項目**（設計 3.6.0 §A1）。`goal_change`: 承認の時点の
 # 目的と公開の時点の目的が違った（`{"from", "to"}`）。目的は承認の指紋に入らないので
 # 公開は止めず、ここと sent に残す。形が合わなければ書かない。
