@@ -261,7 +261,8 @@ def _unit_argv(unit: str, name: str) -> list:
     return cmd.replace("%i", name).split()[1:]
 
 
-@pytest.mark.parametrize("render", ["render_collect_service", "render_map_service"])
+# 6.2.0: 採集だけの単位（thth-collect@）はやめた。印を付けて打つ単位は世間の層（thth-map@）だけ。
+@pytest.mark.parametrize("render", ["render_map_service"])
 def test_units_carry_the_mark(render):
     from thth import systemd_gen
     env = _unit_env(getattr(systemd_gen, render)())
@@ -270,7 +271,6 @@ def test_units_carry_the_mark(render):
 
 
 @pytest.mark.parametrize("render,name", [
-    ("render_collect_service", "gamma-garden"),
     ("render_map_service", "gammaproj"),
 ])
 def test_unit_env_enters_the_garden(two_workspaces, monkeypatch, render, name):  # noqa: F811
@@ -301,7 +301,7 @@ def only_main(tmp_path, monkeypatch):
     return root
 
 
-@pytest.mark.parametrize("render,name", [("render_collect_service", "solo-main"), ("render_map_service", "soloproj")])
+@pytest.mark.parametrize("render,name", [("render_map_service", "soloproj")])
 def test_unit_mark_is_a_noop_when_only_main(only_main, render, name):
     """括りが main だけなら、印つきの単位の打ち方は印なしと同じ rc・出力になる（今の VM と同じ動き）。"""
     from thth import systemd_gen

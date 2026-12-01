@@ -73,6 +73,13 @@ class SelectResult:
     # 緊急の札（`urgent: true`）で静かな時間帯を越えて選んだとき True（`--now` で越えたときは False）。
     # `core._throw_chosen()` が sent の記録・runs・log に残す。
     crossed_quiet_hours: bool = False
+    # 次に出せる時刻（6.2.0・`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md` §5-3）。口座の回が
+    # `state/<口座>/next.json` の `post_at` に書き、毎分の見回り（`thth tick`）がその分に口座の回を起こす。
+    # 落とした理由から一番早い時刻（時刻前なら出す目安・夜なら夜明け・間隔なら前の投稿 + 最短の間隔）。人の手が
+    # 要る止まり（承認の照合の不一致など）だけなら None。**控えは「いつ起こすか」だけ**で、出してよいかは
+    # 起きた回がロックの中で選び直して決める。
+    next_at: datetime.datetime | None = None
+    next_why: str | None = None
 
 
 # --------------------------------------------------------------------------
@@ -303,6 +310,15 @@ def is_reply(front_matter) -> bool:
 def _parse_hhmm(value: str) -> datetime.time:
     h, m = value.split(":")
     return datetime.time(int(h), int(m))
+
+
+def quiet_end(now: datetime.datetime, quiet_hours) -> datetime.datetime:
+    """静かな時間帯の中の `now` から、明ける時刻（次の `quiet_hours[1]`・6.2.0 の次の時刻）。"""
+    end = _parse_hhmm(quiet_hours[1])
+    at = now.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+    if at <= now:
+        at += datetime.timedelta(days=1)
+    return at
 
 
 def in_quiet_hours(now: datetime.datetime, quiet_hours) -> bool:
@@ -747,6 +763,65 @@ def _apply_timing_gate(validated, *, rejections: list, type_mismatch: list,
     `needs_review`／`rejections` には（`stale` と `not_after_passed` を除いて）積まない——妥当性の
     診断は 1 段目で確定済みで、ここは純粋にタイミングの話だから。
     """
+    next_at, next_why = _next_time(validated, account_cfg=account_cfg, now=now, last_post_at=last_post_at,
+                                   bypass_pace=bypass_pace, account_name=account_name)
+    result = _timing_gate(validated, rejections=rejections, type_mismatch=type_mismatch,
+                          needs_review=needs_review, account_cfg=account_cfg, now=now,
+                          last_post_at=last_post_at, bypass_pace=bypass_pace, account_name=account_name)
+    if result.chosen is not None:
+        next_at, next_why = now, "due"
+    result.next_at, result.next_why = next_at, next_why
+    return result
+
+
+def _due_at(qf, publish_at, *, account_cfg, bypass_pace, account_name):
+    """出す目安（秒つき・`post_jitter.due_at`）。`--now` は `publish_at` そのもの。"""
+    if bypass_pace:
+        return publish_at
+    return post_jitter.due_at(
+        qf.path, publish_at, account_name=account_name or qf.front_matter.get("account") or "",
+        account_cfg=account_cfg, front_matter=qf.front_matter)
+
+
+def _next_time(validated, *, account_cfg, now, last_post_at, bypass_pace, account_name):
+    """妥当性を通った候補のうち、一番早く出せる時刻とその理由（6.2.0）。無ければ `(None, None)`。
+
+    候補ごとに: 出す目安（時刻前）→ 夜なら明ける時刻（緊急の札は越える）→ 投稿なら前の投稿 + 最短の間隔
+    → それがまた夜なら明ける時刻。`not_after` を過ぎた物と `stale` は人の手が要るので数えない。
+    """
+    from . import hatena_entry
+    stale_days = account_cfg.get("stale_days", 7)
+    quiet = account_cfg.get("quiet_hours")
+    honors_urgent = not hatena_entry.is_hatena(account_cfg)
+    best = (None, None)
+    for qf, publish_at, _section, _resolution in validated:
+        if queuefile.not_after_blocks(qf.front_matter, now):
+            continue
+        if now - publish_at > datetime.timedelta(days=stale_days):
+            continue
+        due = _due_at(qf, publish_at, account_cfg=account_cfg, bypass_pace=bypass_pace,
+                      account_name=account_name)
+        at, why = (due, "future") if due > now else (now, "due")
+        urgent = honors_urgent and queuefile.is_urgent(qf.front_matter)
+        for _ in range(2):
+            if not bypass_pace and not urgent and quiet and in_quiet_hours(at, quiet):
+                at, why = quiet_end(at, quiet), "quiet_hours"
+            if not bypass_pace and last_post_at is not None and not is_reply(qf.front_matter):
+                until = last_post_at + datetime.timedelta(hours=account_cfg.get("min_interval_hours") or 0)
+                if until > at:
+                    at, why = until, "min_interval"
+                    continue
+            break
+        if best[0] is None or at < best[0]:
+            best = (at, why)
+    return best
+
+
+def _timing_gate(validated, *, rejections: list, type_mismatch: list,
+                 needs_review: list, account_cfg: dict,
+                 now: datetime.datetime,
+                 last_post_at: datetime.datetime | None,
+                 bypass_pace: bool, account_name: str | None = None) -> SelectResult:
     stale_days = account_cfg.get("stale_days", 7)
     survivors = []
 
@@ -763,9 +838,8 @@ def _apply_timing_gate(validated, *, rejections: list, type_mismatch: list,
         # 口座の `post_jitter_minutes` のずれを足した時刻（12/1・`thth/post_jitter.py`）。幅が無い口座・はてな・
         # burst の順番待ちは `publish_at` そのもの。`publish_at` も承認の照合も書き換えない。`--now`（bypass_pace）
         # は揺らしも外す（手で今すぐ試す道）。下の `stale` と `not_after` は `publish_at` のまま。
-        due_at = publish_at if bypass_pace else post_jitter.estimate(
-            qf.path, publish_at, account_name=account_name or qf.front_matter.get("account") or "",
-            account_cfg=account_cfg, front_matter=qf.front_matter)
+        due_at = _due_at(qf, publish_at, account_cfg=account_cfg, bypass_pace=bypass_pace,
+                         account_name=account_name)
         if due_at > now:
             rejections.append(Rejection(qf.path, "future"))
             continue

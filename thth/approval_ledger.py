@@ -808,6 +808,11 @@ def record(changes: list) -> None:
         if isinstance(exc, LedgerError):
             raise
         raise LedgerError(f"承認の台帳に書けません（{exc}）") from None
+    # 6.2.0: 承認・取り消し・予約・猶予（どれもこの台帳を通る）を書いたら、その口座に起こし札を置く。
+    # 時刻の過ぎた承認は次の分を待たずに出る。口座の回の中では置かない（`wake.suppressed`）。
+    from . import wake
+    for account in by_account:
+        wake.put(account, wake.WRITE)
 
 
 def export(account_name: str) -> list:

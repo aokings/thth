@@ -1,139 +1,58 @@
-"""`thth systemd <account>`: 台帳から `.timer` unit を生成する（設計 §3.2・
-masaru 指摘 2026-09-09）。
+"""`thth systemd`: 見回り・保守・世間の層・常駐の unit を生成して標準出力に出す（手で書くと刻みがずれる）。
 
-手で書くと刻みがずれる（実際に旧 `systemd/thth@nigamilab-threads.timer` は
-毎時 `07..22:07` になっていて、設計の 10 分刻みと食い違っていた）。台帳の
-`tick_minutes`（既定 10）から `OnCalendar=*:<offset>/<tick_minutes>` を機械的に
-出すことで、台帳と unit がずれる事故を作り直しの手間ごと無くす。
+**6.2.0 で口座ごとの timer（`thth@<口座>.timer`・`thth-collect@<口座>.timer`）をやめた**
+（`docs/設計_起こし方とレガシーの片づけ_2026-12-01.md`）。毎分の見回り 1 本（`thth-tick.timer` →
+`thth tick`）が、用のある口座だけ口座の回（`thth run <口座> --why …`）を起こす。口座を足しても unit を置かない
+（台帳の `scheduled` が唯一のスイッチ）。`thth systemd <口座>` は前向きな断り（`cli.cmd_systemd`）。
 
-**offset はアカウント名のハッシュから決める**（設計 §3.2: アカウントごとに
-起点を 1〜2 分ずつずらし、git の pull/push と Meta への当たりを重ねない）。
-組み込みの `hash()` は使わない（文字列 hash は `PYTHONHASHSEED` でプロセスごと
-に変わり、再実行のたびに違う unit が出てしまう）。`sha256` の先頭 8 桁を
-`tick_minutes` で割った余りにする（決定的・Python の版に依らない）。
+**静かな時間帯（quiet_hours）は unit に出さない**（真実の置き場を 1 つにする）。夜は選ぶ側（`select`）だけが見る。
 
-**静かな時間帯（quiet_hours）は unit に出さない**（設計 §3.2 の裁定）。timer は
-終日走らせ、静かな時間帯はコード側の `select`（`thth/select.py`）だけが見る。
-真実の置き場を 1 つにする（unit と台帳の 2 か所に「いつ出さないか」を書くと、
-どちらかを直し忘れて食い違う）。夜の実行は「出すものが無い」で終わるだけで
-API を叩かないので軽い。
+`offset_minutes` は口座名から決まる分（`sha256` の先頭 8 桁の余り）。組み込みの `hash()` は使わない
+（`PYTHONHASHSEED` でプロセスごとに変わる）。見回りの全件の見直しの分（`thth/tick.py`）と世間の層の分に使う。
 """
 from __future__ import annotations
 
 import hashlib
 
-DEFAULT_TICK_MINUTES = 10
-
 
 def offset_minutes(account_name: str, tick_minutes: int) -> int:
-    """アカウント名から起点（分）を決める（`sha256` 先頭 8 桁 mod `tick_minutes`）。"""
+    """名前から起点（分）を決める（`sha256` 先頭 8 桁 mod `tick_minutes`）。"""
     digest = hashlib.sha256(account_name.encode("utf-8")).hexdigest()
     return int(digest[:8], 16) % tick_minutes
 
 
-def _tick_of(account_cfg: dict) -> int:
-    """台帳の `tick_minutes`（読めない・1 未満なら既定 10）。"""
-    tick_minutes = account_cfg.get("tick_minutes") or DEFAULT_TICK_MINUTES
-    try:
-        tick_minutes = int(tick_minutes)
-    except (TypeError, ValueError):
-        tick_minutes = DEFAULT_TICK_MINUTES
-    if tick_minutes < 1:
-        tick_minutes = DEFAULT_TICK_MINUTES
-    return tick_minutes
+# 見回り（6.2.0）。毎分の :00 に起き、systemd が寄せる幅を 1 秒にする（既定の 1 分だと起きる秒が 0〜数秒ぶれる・L20）。
+TICK_ONCALENDAR = "*:*:00"
+TICK_ACCURACY = "1s"
+# 見回り 1 回の上限（10 分で新しい子を起こすのをやめ、居る子（各 300 秒まで）を待って終わる）。
+TICK_TIMEOUT_SECONDS = 900
 
 
-def render_timer(account_cfg: dict) -> str:
-    """`.timer` unit の中身を返す（`thth systemd <account>` が標準出力に出す）。
-
-    `Persistent=true`・`Unit=thth@<account>.service`。既存の `systemd/thth@.service`
-    をそのまま使う（`THTH_ROOT=/srv/thth` を渡している・変更しない）。
-    """
-    account_name = account_cfg["account"]
-    tick_minutes = _tick_of(account_cfg)
-    offset = offset_minutes(account_name, tick_minutes)
-
+def render_tick_timer() -> str:
+    """`thth-tick.timer` の中身（`thth systemd --tick`）。"""
     return (
-        f"# 生成: `thth systemd {account_name}`（手で編集しない。台帳\n"
-        f"# accounts/{account_name}.json の tick_minutes を直して作り直す。設計 §3.2）。\n"
+        "# 生成: `thth systemd --tick`（手で編集しない）。口座ごとの timer（thth@<口座>.timer）の代わり。\n"
         "[Unit]\n"
-        f"Description=THTH throw for {account_name}"
-        f"（{tick_minutes} 分ごと・終日。生成: thth systemd {account_name}）\n"
+        "Description=THTH tick（毎分の見回り: 用のある口座だけ口座の回を起こす）\n"
         "\n"
         "[Timer]\n"
-        "# 静かな時間帯（quiet_hours）はここでは絞らない。台帳とコード側の select だけが\n"
-        "# 見る（真実の置き場を 1 つにする）。timer は終日走らせ、夜の実行は「出すものが\n"
-        "# 無い」で終わるだけで API を叩かないので軽い（設計 §3.2 の裁定）。\n"
-        f"OnCalendar=*:{offset}/{tick_minutes}\n"
-        "Persistent=true\n"
-        "RandomizedDelaySec=0\n"
-        f"Unit=thth@{account_name}.service\n"
+        f"OnCalendar={TICK_ONCALENDAR}\n"
+        f"AccuracySec={TICK_ACCURACY}\n"
+        "# 止まっていた間の分は追わない（起きた最初の分の見回りが、時刻の過ぎた口座を全部起こす）。\n"
+        "Persistent=false\n"
+        "Unit=thth-tick.service\n"
         "\n"
         "[Install]\n"
         "WantedBy=timers.target\n"
     )
 
 
-# --- 採集だけの timer（同席専用アカウント・監査 2 回目・P2-5）-----------------
-#
-# **`thth collect` を回す口が無かった。** 採集は `thth run`（＝投稿）の最後に
-# ぶら下がっているので、`scheduled: false`（timer を持たない）の同席専用
-# アカウントでは**誰も呼ばない**——v2.0.1 で「同席の送信も採る」と直したのに、
-# 実際に回すには人が手で `thth collect <account>` を打つしかなかった。
-# **人が毎日打つことを前提にした設計は、打たれない日に黙って穴が空く。**
-#
-# 投稿の timer（`thth@<account>.timer`）とは**別の名前**にする
-# （`thth-collect@<account>`）。同じ名前に寄せると、`scheduled: false` の
-# アカウントで投稿の unit が enable されうる。
-COLLECT_UNIT_PREFIX = "thth-collect@"
-
-
-def collect_offset_minutes(account_name: str, tick_minutes: int) -> int:
-    """採集の起点（分）。**投稿の起点とずらす**（同じ機械で当たりを重ねない）。"""
-    return offset_minutes(f"{account_name}-collect", tick_minutes)
-
-
-def render_collect_timer(account_cfg: dict) -> str:
-    """`thth-collect@<account>.timer` の中身（`thth systemd <a> --collect-only`）。
-
-    刻みは投稿と同じ `tick_minutes`（既定 10）。採集の刻みは投稿からの経過時間
-    （1・6・24・72・168 時間）で決まり、timer は「跨いだか」を見に来るだけなので、
-    細かく回しても API は叩かない（`collect.due_marks()`）。
-    """
-    account_name = account_cfg["account"]
-    tick_minutes = _tick_of(account_cfg)
-    offset = collect_offset_minutes(account_name, tick_minutes)
+def render_tick_service() -> str:
+    """`thth-tick.service` の中身（`thth systemd --tick --service`）。oneshot なので同時に 1 つ。"""
     return (
-        f"# 生成: `thth systemd {account_name} --collect-only`（手で編集しない）。\n"
-        f"# 同席専用（`thth send` だけで使う・`scheduled: false`）アカウントの\n"
-        f"# 採集を回す。投稿の timer（thth@{account_name}.timer）は enable しない。\n"
+        "# 生成: `thth systemd --tick --service`（手で編集しない）。\n"
         "[Unit]\n"
-        f"Description=THTH collect for {account_name}"
-        f"（{tick_minutes} 分ごと・終日・採集だけ）\n"
-        "\n"
-        "[Timer]\n"
-        f"OnCalendar=*:{offset}/{tick_minutes}\n"
-        "Persistent=true\n"
-        "RandomizedDelaySec=0\n"
-        f"Unit={COLLECT_UNIT_PREFIX}{account_name}.service\n"
-        "\n"
-        "[Install]\n"
-        "WantedBy=timers.target\n"
-    )
-
-
-def render_collect_service() -> str:
-    """`thth-collect@.service`（雛形・`--collect-only --service`）。
-
-    **投稿の service（`thth@.service`）と分ける。** あちらは `bin/thth-run` を
-    呼ぶ（投稿してから採る）。こちらは `thth collect %i` だけ——**同席専用の
-    アカウントで投稿の経路を走らせない。**
-    """
-    return (
-        "# 生成: `thth systemd <account> --collect-only --service`（手で編集しない）。\n"
-        "# 雛形 unit（`%i` にアカウント名が入る）。1 つ置けば全アカウントで使える。\n"
-        "[Unit]\n"
-        "Description=THTH collect for %i（採集だけ・投稿はしない）\n"
+        "Description=THTH tick（毎分の見回り）\n"
         "After=network-online.target\n"
         "Wants=network-online.target\n"
         "\n"
@@ -141,16 +60,13 @@ def render_collect_service() -> str:
         "Type=oneshot\n"
         "User=wt\n"
         "Environment=THTH_ROOT=/srv/thth\n"
-        "# 括りの印: 口座の台帳のある括りに入る（括りが main だけなら今と同じ・thth/cli.py _enter_account_workspace）。\n"
-        "Environment=THTH_WS_FROM_ACCOUNT=1\n"
-        "ExecStart=/srv/thth/app/bin/thth collect %i\n"
-        "TimeoutStartSec=300\n"
+        "ExecStart=/srv/thth/app/bin/thth tick\n"
+        f"TimeoutStartSec={TICK_TIMEOUT_SECONDS}\n"
     )
 
 
 # `thth maintain` の timer は **1 日 1 回・アカウント別ではない**（`thth maintain`
-# 自身が全アカウントを見て回る）。時刻は投稿の刻み（10 分ごと）と重ならない
-# 明け方に置く。`Persistent=true` なので VM が落ちていた日も起動後に 1 回走る
+# 自身が全アカウントを見て回る）。時刻は明け方に置く。`Persistent=true` なので VM が落ちていた日も起動後に 1 回走る
 # ——60 日の時限に対して「その日走らなかった」を作らないため。
 MAINTAIN_ONCALENDAR = "*-*-* 04:17:00"
 
@@ -177,7 +93,7 @@ def render_maintain_timer() -> str:
 def render_maintain_service() -> str:
     """`thth-maintain.service` の中身を返す（`thth systemd --maintain --service`）。
 
-    投稿の service（`thth@.service`）と分ける。**投稿が止まっていてもトークンの
+    見回り（`thth-tick.service`）と分ける。**投稿が止まっていてもトークンの
     保守は走る**という切り分けが、unit の粒度としても見えるようにする。
     """
     return (
@@ -305,7 +221,6 @@ def render_worker_service(credentials: str) -> str:
     return (
         '# Generated by thth systemd --worker --credentials PATH\n'
         '# Save as thth-worker.service; credentials remain in their private file.\n'
-        '# Replacing thth-approval-worker.service (3.12.0 and earlier): docs/運用_招待する側.md §6.\n'
         '[Unit]\n'
         'Description=THTH worker (invitations, /activity, safety controls)\n'
         'After=network-online.target\n'

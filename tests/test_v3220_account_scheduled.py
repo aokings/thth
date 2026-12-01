@@ -11,13 +11,14 @@ from tests.test_v3120_activity import thth, read_ledger
 from tests.test_v3120_guard import ledger  # noqa: F401
 
 
-def test_招待の口座をscheduled_trueにでき_timerの置き方を言う(env):
+def test_招待の口座をscheduled_trueにでき_見回りが拾うと言う(env):
     ledger(env, scheduled=False)
     done = thth("account", "set", "alpha", "scheduled", "true", "--by", "masaru")
     assert done.returncode == 0, done.stderr
     assert read_ledger(env)["scheduled"] is True
     assert "scheduled False → True" in done.stdout
-    assert "thth systemd alpha" in done.stdout and "systemctl enable --now thth@alpha.timer" in done.stdout
+    # 6.2.0: 口座ごとの timer は置かない（見回りが台帳の scheduled を読む）。
+    assert "thth tick" in done.stdout and "thth@alpha.timer" not in done.stdout
     rows, _ = admin_log.read(event="settings_set")
     assert rows[-1]["diff"] == {"scheduled": [False, True]} and rows[-1]["by"] == "masaru"
     # timer に載ったので猶予が書ける（それまでは schedule_unavailable）。

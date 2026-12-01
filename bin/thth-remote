@@ -49,7 +49,7 @@ REMOTE='PATH="$HOME/.local/bin:$PATH"; exec thth'
 # WRAPPER_DEFAULT_MAIN_UNTIL=6.2.0
 if [ -z "${THTH_WS:-}" ]; then
   case "${1:-}" in
-    maintain|worker|approval-worker|serve-reports|systemd|admin) ;;
+    maintain|worker|tick|serve-reports|systemd|admin) ;;
     *) THTH_WS=main ;;
   esac
 fi

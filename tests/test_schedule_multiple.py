@@ -58,7 +58,9 @@ def _setup_three(tmp_path, factory, **account_overrides):
 
 
 def _run_at(account_name, iso, spy):
-    spy.now = _at(iso)
+    # 6.2.0: 予約の分の中で原稿ごとに秒を散らす（`post_jitter.second_of`）。見回りはその分に起こすので、
+    # 「その時刻の分の回」として分の終わり（59 秒）に打つ。
+    spy.now = _at(iso) + datetime.timedelta(seconds=59)
     return core.throw_once(account_name, production_flag=True,
                             adapter_factory=lambda *_: spy, now=spy.now)
 

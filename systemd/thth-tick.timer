@@ -1,0 +1,13 @@
+# 生成: `thth systemd --tick`（手で編集しない）。口座ごとの timer（thth@<口座>.timer）の代わり。
+[Unit]
+Description=THTH tick（毎分の見回り: 用のある口座だけ口座の回を起こす）
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=1s
+# 止まっていた間の分は追わない（起きた最初の分の見回りが、時刻の過ぎた口座を全部起こす）。
+Persistent=false
+Unit=thth-tick.service
+
+[Install]
+WantedBy=timers.target

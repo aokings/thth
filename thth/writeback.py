@@ -719,6 +719,10 @@ def commit_local(repo_dir: str, *, rel_path, message: str) -> tuple:
     commit = _run_git(repo_dir, ["commit", "--only", "-m", message, "--", *rel_paths])
     if commit.returncode != 0:
         return False, redact_mod.redact(commit.stderr)
+    # 6.2.0: 管理している repo に書いたら、その repo を使う口座に起こし札を置く（口座の回の中では置かない・
+    # `wake.suppressed`）。置けなくても書く道は止めない（全件の見直しが 10 分の内に拾う）。
+    from . import wake
+    wake.put_for_repo(repo_dir, wake.WRITE)
     return True, ""
 
 

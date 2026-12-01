@@ -198,6 +198,9 @@ def resume(account, *, by, via="cli") -> bool:
                          via=via if via in ("cli", "http") else "cli", diff={"stopped": [True, False]})
     except Exception:
         pass
+    # 6.2.0: 戻した口座を見回りがすぐ起こす（止めていた間の予約を待たせない）。
+    from . import wake
+    wake.put(account, wake.RESUME)
     return True
 
 

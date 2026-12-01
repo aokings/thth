@@ -93,7 +93,7 @@ def test_返信12本なら10本出して2本はqueueに残る_口座は止まら
     assert guard.stopped(account["name"]) is None
     line = next(line for line in lines if "返信を 10 本出しました" in line)
     # 窓が空くのは 10 本を出した時刻 + 10 分（窓は (t - 10 分, t]）。
-    assert "2 本は返信の窓（10 分に 10 件）を超えたので 10:10 ごろの timer で出ます" in line
+    assert "2 本は返信の窓（10 分に 10 件）を超えたので 10:10 に出ます" in line
     assert "口座は止めていません" in line
     # 指紋（publish_at）は書き換えない。
     assert queuefile.parse(replies[-1]).front_matter["publish_at"] == jst.iso(NOW - datetime.timedelta(minutes=19))
@@ -125,7 +125,7 @@ def test_1回の時間を超えたら残りの返信は次のrun(account, monkey
     # 入口 0 秒・1 本目 10+40・2 本目 60+40 は収まる・3 本目 120+40 = 160 > 150 → 始めない。
     assert len(media.calls) == 2
     assert [_status(p) for p in replies] == ["posted"] * 2 + ["approved"] * 3
-    assert any("3 本は 1 回の実行の時間（150 秒）に収まらないので 次の timer で出ます" in line for line in lines)
+    assert any("3 本は 1 回の実行の時間（150 秒）に収まらないので 次の回で出ます" in line for line in lines)
 
 
 def test_投稿で時間を使った回は1本目の返信も始めない(isolated_account_factory, monkeypatch):
@@ -237,7 +237,7 @@ def test_承認の場の送りも返信の窓を超えた分はtimerに残す(ac
     assert cli.main(["approve", *due, "--confirm", digest, "--by", "masaru"]) == 0
     out = capsys.readouterr().out
     # 窓の中の最も古い返信（09:55）+ 10 分で 1 本分が空く。
-    assert "承認して 1 本送りました・2 本は返信の窓（10 分に 10 件）を超えたので 10:05 ごろの timer で出ます" in out
+    assert "承認して 1 本送りました・2 本は返信の窓（10 分に 10 件）を超えたので 10:05 に出ます" in out
     assert sorted(_status(p) for p in due) == ["approved", "approved", "posted"]
     assert guard.stopped(account["name"]) is None
 
@@ -359,7 +359,7 @@ def test_中1_返信は投稿の日の上限を使わない_返信の日の上�
     # 投稿の日の上限 2 は返信 2 本に食われない → 投稿は出る。返信は 2 + 2 = 4 で日の上限。
     assert _status(post) == "posted"
     assert [_status(p) for p in replies] == ["posted"] * 2 + ["approved"] * 2
-    assert any("2 本は今日の返信の上限（reply.daily）に達したので 09/10 0 時以降の timer で出ます" in line
+    assert any("2 本は今日の返信の上限（reply.daily）に達したので 09/10 0 時に出ます" in line
                for line in lines)
     assert guard.stopped(account["name"]) is None
 

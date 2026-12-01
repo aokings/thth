@@ -35,7 +35,7 @@ TOP: dict[str, str] = {
     # §5.3 管理者だけ
     "admin": ADMIN, "auth": ADMIN, "refresh": ADMIN, "token": ADMIN, "secret": ADMIN, "app": ADMIN,
     "run": ADMIN, "throw": ADMIN, "pull": ADMIN, "systemd": ADMIN, "maintain": ADMIN, "worker": ADMIN,
-    "serve-reports": ADMIN, "approval-worker": ADMIN,
+    "serve-reports": ADMIN, "tick": ADMIN,
     # §5.5 括りなし
     "login": LOCAL, "logout": LOCAL, "lint": LOCAL, "preview": LOCAL, "ask": LOCAL,
     "gads": LOCAL, "gsc": LOCAL, "gbp": LOCAL,

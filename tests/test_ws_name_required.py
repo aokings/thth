@@ -60,7 +60,7 @@ def test_json_の断りは機械が読める形(root, capsys):
 
 
 @pytest.mark.parametrize("argv", [
-    ["maintain"], ["worker", "--credentials", "x"], ["approval-worker"], ["admin", "ws", "list"],
+    ["maintain"], ["worker", "--credentials", "x"], ["tick"], ["admin", "ws", "list"],
     ["admin", "meta", "keepalive"], ["systemd", "--maintain"], ["login", "--lane", "x"], ["lint", "f"],
     [], ["--version"], ["no-such-command"],
 ])
@@ -88,8 +88,8 @@ def test_断りの文は目録にある():
 def _units():
     """systemd の単位（雛形と、作り手が出す物）の ExecStart と Environment。"""
     from pathlib import Path
-    texts = [Path(__file__).resolve().parents[1].joinpath("systemd", "thth@.service").read_text(),
-             systemd_gen.render_collect_service(), systemd_gen.render_maintain_service(),
+    texts = [Path(__file__).resolve().parents[1].joinpath("systemd", "thth-tick.service").read_text(),
+             systemd_gen.render_tick_service(), systemd_gen.render_maintain_service(),
              systemd_gen.render_meta_keepalive_service(), systemd_gen.render_map_service(),
              systemd_gen.render_worker_service("/srv/thth/private/report-credentials.json")]
     for text in texts:

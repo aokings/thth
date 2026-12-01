@@ -109,6 +109,44 @@ def due_bundles(account_cfg: dict, *, now, tree_sha) -> list:
     return sorted(out)
 
 
+def pending_bundles(account_cfg: dict, *, tree_sha) -> list:
+    """承認済みで出し切っていない束と、その `publish_at`（6.2.0・`core.next_post_plan`）。読むだけ。
+
+    時刻前の束も含める（`due_bundles` は時刻の来た物だけ）。撤回・形の誤り・出さない期限を過ぎた物は外す。
+    """
+    from . import core as core_mod
+    account_name = account_cfg["account"]
+    repo_dir = account_cfg.get("repo_dir") or ""
+    out = []
+    for qf in core_mod.list_queue_files(account_cfg, tree_sha=tree_sha):
+        if not qf.malformed:
+            continue
+        try:
+            with open(qf.path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        if not bundle_mod.is_bundle_text(text):
+            continue
+        b = bundle_mod.parse_text(text, qf.path)
+        fm = b.front_matter
+        if b.malformed or fm.get("account") != account_name or fm.get("status") != "approved" \
+                or fm.get("revoked_at"):
+            continue
+        try:
+            at = queuefile.parse_publish_at(fm["publish_at"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        rel = os.path.relpath(os.path.realpath(qf.path), os.path.realpath(repo_dir))
+        known = threadrun.find_latest(account_name, rel)
+        if known is not None and threadrun.is_complete(known):
+            continue
+        if queuefile.not_after_blocks(fm, jst.now_jst()) and (known is None or threadrun.is_finished(known)):
+            continue
+        out.append((rel, at))
+    return sorted(out)
+
+
 def has_bundle_files(account_cfg: dict) -> bool:
     """queue に `thth: 2` の原稿が 1 つでもあるか（**同期しない・読むだけ**）。"""
     repo_dir = account_cfg.get("repo_dir") or ""
@@ -298,6 +336,17 @@ def _locked_step(account_name, account_cfg, rel_path, repo_dir, state_dir, *,
         return StepResult("stopped", None,
                            f"撤回されています（{fm.get('revoked_at')}）",
                            run_id=(run or {}).get("run_id"))
+
+    # 6.2.0（設計 起こし方 §6-2）: 束の 1 段目（根）を出す前に、1 本の原稿と同じ関門（投稿の 1 日の上限と連投の柵）を
+    # 通す。2 段目以降は根への返信なので返信と同じく数えない（始めた束は途中で止めない）。当たれば口座を止めずに待つ。
+    if run is None:
+        from . import post_gate
+        found = post_gate.check(account_name, account_cfg, now=now)
+        if found is not None:
+            msg = post_gate.message(os.path.basename(rel_path), found)
+            post_gate.note(state_dir, os.path.basename(rel_path), found, now=now)
+            log(msg)
+            return StepResult("skipped", None, msg)
 
     # **原稿が「公開済み」と言っている段を、実行記録が未着手として扱わない**
     # （再判定 R1・2026-09-12 Codex の受け入れ条件 3）。原稿の `post_id` は

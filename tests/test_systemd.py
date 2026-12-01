@@ -32,40 +32,46 @@ def test_offset_minutesはPYTHONHASHSEEDに依らない():
     assert systemd_gen.offset_minutes("nigamilab-threads", 10) == expected
 
 
-def test_render_timerはOnCalendarにoffsetとtick_minutesを埋める():
-    cfg = {"account": "nigamilab-threads", "tick_minutes": 10}
-    text = systemd_gen.render_timer(cfg)
-    offset = systemd_gen.offset_minutes("nigamilab-threads", 10)
-    assert f"OnCalendar=*:{offset}/10" in text
-    assert "Unit=thth@nigamilab-threads.service" in text
-    assert "Persistent=true" in text
-    assert "[Timer]" in text
-    assert "[Install]" in text
+def test_見回りのtimerは毎分の0秒に起こす():
+    """6.2.0: 口座ごとの 10 分の timer の代わりに、毎分の見回り 1 本（設計 起こし方 §5-2）。"""
+    text = systemd_gen.render_tick_timer()
+    assert "OnCalendar=*:*:00" in text
+    assert "AccuracySec=1s" in text
+    assert "Unit=thth-tick.service" in text
+    assert "Persistent=true" not in text  # 止まっていた間の分を後から一度に起こさない
     assert "WantedBy=timers.target" in text
 
 
-def test_render_timerはtick_minutes省略時10():
-    cfg = {"account": "nigamilab-threads"}
-    text = systemd_gen.render_timer(cfg)
-    offset = systemd_gen.offset_minutes("nigamilab-threads", 10)
-    assert f"OnCalendar=*:{offset}/10" in text
-
-
-def test_render_timerはquiet_hoursを出さない():
-    """静かな時間帯は unit 側で絞らない（select だけが見る・設計 §3.2 の裁定）。
-    unit の中に時刻範囲の絞り込み（07..22 等）が出ないことを確認する。"""
-    cfg = {"account": "nigamilab-threads", "tick_minutes": 10}
-    text = systemd_gen.render_timer(cfg)
+def test_見回りのtimerは夜を絞らない():
+    """静かな時間帯は unit 側で絞らない（select だけが見る・設計 §3.2 の裁定は 6.2.0 でも同じ）。"""
+    text = systemd_gen.render_tick_timer()
     assert "07.." not in text
     assert "22:00" not in text
 
 
-def test_cli_thth_systemdは台帳から生成して標準出力に出す(isolated_account):
+def test_見回りのserviceはtickを呼ぶoneshot():
+    text = systemd_gen.render_tick_service()
+    assert "Type=oneshot" in text
+    assert "thth tick" in text
+    assert "TimeoutStartSec=900" in text
+
+
+def test_cli_thth_systemdは口座ごとのtimerを前向きに断る(isolated_account):
     result = run_thth(["systemd", isolated_account["name"]])
-    assert result.returncode == 0
-    offset = systemd_gen.offset_minutes(isolated_account["name"], 10)
-    assert f"OnCalendar=*:{offset}/10" in result.stdout
-    assert f"Unit=thth@{isolated_account['name']}.service" in result.stdout
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "per_account_timer_retired" in result.stderr
+    assert "thth systemd --tick" in result.stderr  # 通す直し方
+    assert "もっと良く" in result.stderr
+
+
+def test_cli_thth_systemd_tickは見回りの単位を出す():
+    timer = run_thth(["systemd", "--tick"])
+    assert timer.returncode == 0, timer.stderr
+    assert "OnCalendar=*:*:00" in timer.stdout
+    service = run_thth(["systemd", "--tick", "--service"])
+    assert service.returncode == 0, service.stderr
+    assert "thth tick" in service.stdout
 
 
 def test_cli_thth_systemdは台帳が無ければexit2():

@@ -67,6 +67,8 @@ class ThrowResult:
     next_at: str | None = None
     # その断りの静的な詳細（`GuardRefused.reason`・`burst`・`reply_daily` など。なぜの文の分岐を選ぶ）。
     reason: str | None = None
+    # 次に起こしてよい時刻の理由（6.2.0・`post_gate` の待ち `daily_limit`／`burst`）。`next_at` と組で使う。
+    next_why: str | None = None
 
 
 def _link_urls_kwargs(manifest) -> dict:
@@ -173,6 +175,73 @@ def held_items_for_account(account_name: str, account_cfg: dict, *, now) -> list
         files, account_name=account_name, account_cfg=account_cfg, now=now,
         last_post_at=last_post_at(files, account_name), recent_texts=recent)
     return select_mod.held_items(result, files, now)
+
+
+def next_post_plan(account_name: str, account_cfg: dict, *, now) -> tuple:
+    """次に出せる時刻とその理由（6.2.0・`state/<口座>/next.json` の `post_at`・`post_why`）。**読むだけ**。
+
+    `select` の「次に出せる時刻」に、口座の待ち（Meta の量の制限）・出す直前の関門（1 日の上限・連投の柵）・
+    返信の窓・スレッド連投・はてなのブックマークのまとめを重ねる。人の手が要る止まり（止めの印・媒体の断り・
+    inflight・承認の照合の不一致だけ）は `(None, 理由)`——直ったことは札（VM で直した）か repo の先頭（手元で
+    直した）で伝わる。dry-run の口座（台帳の `production` が無い）は出す時刻でも None（毎分の空の練習をしない・
+    全件の見直しが今までどおり 10 分ごとに練習する）。
+    """
+    now = jst.to_jst(now)
+    if not bool(account_cfg.get("scheduled", True)):
+        return None, "none"
+    if publish_hold_mod.held(account_name) is not None or _account_stopped(account_name):
+        return None, "stopped"
+    state_dir = accounts_mod.state_dir_for(account_name)
+    if inflight_mod.read(state_dir) is not None:
+        return None, "inflight"
+    meta_wait = _meta_rate_limit_wait(account_name, account_cfg)
+    if meta_wait is not None:
+        until = jst.parse(meta_wait.get("until")) if isinstance(meta_wait.get("until"), str) else None
+        return (until or now + datetime.timedelta(minutes=meta_wait.get("remaining_minutes") or 10)), "rate_limited"
+    candidates = []
+    if article_media.is_article_account(account_cfg):
+        from . import bookmark_batch
+        try:
+            at = bookmark_batch.next_at(account_name)
+        except Exception:  # noqa: BLE001 — 読めなければ全件の見直しが拾う
+            at = None
+        if at is not None:
+            candidates.append((at, "future" if at > now else "due"))
+    if accounts_mod.repo_state(account_cfg) != accounts_mod.REPO_NONE:
+        tree_sha = writeback.upstream_sha(account_cfg.get("repo_dir"))
+        files = list_queue_files(account_cfg, tree_sha=tree_sha)
+        result = select_mod.select_one(
+            files, account_name=account_name, account_cfg=account_cfg, now=now,
+            last_post_at=last_post_at(files, account_name),
+            recent_texts=select_mod.recent_posted_texts(files, account_name=account_name,
+                                                        media=account_cfg["media"], now=now))
+        at, why = result.next_at, result.next_why
+        if at is not None and at <= now and result.chosen is not None:
+            if select_mod.is_reply(result.chosen.front_matter):
+                window = _reply_window_for(account_name, account_cfg, now)
+                reason = window.refusal() if window is not None else None
+                if reason is not None:
+                    at, why = window.next_at(reason), "reply_window"
+            elif not article_media.is_article_account(account_cfg):
+                from . import post_gate
+                found = post_gate.check(account_name, account_cfg, now=now)
+                if found is not None:
+                    at, why = found["next_at"], found["reason"]
+        if at is not None:
+            candidates.append((at, why))
+        from . import threadthrow as threadthrow_mod
+        try:
+            if threadthrow_mod.has_bundle_files(account_cfg):
+                for _rel, bundle_at in threadthrow_mod.pending_bundles(account_cfg, tree_sha=tree_sha):
+                    candidates.append((bundle_at, "future" if bundle_at > now else "due"))
+        except Exception:  # noqa: BLE001 — 読めなければ全件の見直しが拾う
+            pass
+    if not candidates:
+        return None, "none"
+    at, why = min(candidates, key=lambda c: c[0])
+    if at <= now and not bool(account_cfg.get("production")):
+        return None, "rehearsal"
+    return at, why
 
 
 def held_applies(account_cfg: dict | None) -> bool:
@@ -282,6 +351,11 @@ def _account_locks(account_name: str, account_cfg: dict, state_dir: str, wait=0)
 # hatenablog が account_locked で exit 1 になった。段（投稿・反応・ブックマーク・採取）ごとに
 # 150 秒待つと足して service の timeout（300 秒）を越えて途中で切られるので、待つのは
 # `RunWait` の 1 つの締め切りまで（あとの段は残りだけ待つ。残りが 0 なら待たずに見送る）。
+#
+# 6.2.0: 毎分の見回り（`thth tick`）は同じ repo の口座を順に起こすので、見回りの回どうしは
+# ここで待たない（設計 起こし方 L15）。待つのは、人の手の `thth collect`・`thth approve` や、
+# 切り替えの間に残る古い口座ごとの timer と重なったときだけ。150 秒は、見回りの子の上限
+# （`tick.CHILD_TIMEOUT_SECONDS`・300 秒）の内に収まるのでそのまま残す。
 RUN_LOCK_WAIT_SECONDS = 150
 RUN_SERVICE_TIMEOUT_SECONDS = 300
 
@@ -349,7 +423,7 @@ def throw_once(account_name: str, *, production_flag: bool = False,
 
     # **Meta の量の制限で待っている口座では timer は投げない**（Meta 計画 段 2・`thth/meta/usage.py`）。
     # Meta が 80001 などで断ったとき、共通層が `estimated_time_to_regain_access` の分だけの待ちを
-    # `state/<口座>/meta_usage.json` に残す。待ちが明けた次の timer の回で、原稿はそのまま出る
+    # `state/<口座>/meta_usage.json` に残す。待ちが明けた分に見回りが起こす回で（next.json の post_at）、原稿はそのまま出る
     # （断られた原稿は出ていない・承認のまま queue に残る）。runs には書かない（毎回同じ行が積もるだけ）。
     meta_wait = _meta_rate_limit_wait(account_name, account_cfg)
     if meta_wait is not None:
@@ -777,11 +851,12 @@ def _reply_window_for(account_name, account_cfg, now):
 
 def _when_phrase(at) -> str:
     if at is None:
-        return "次の timer で出ます"
+        return "次の回で出ます"
     at = jst.to_jst(at)
+    # 6.2.0: 見回りが控え（next.json）のその分に起こすので「ごろ」でなく「に」。
     if at.time() == datetime.time(0, 0):
-        return f"{at.strftime('%m/%d')} 0 時以降の timer で出ます"
-    return f"{at.strftime('%H:%M')} ごろの timer で出ます"
+        return f"{at.strftime('%m/%d')} 0 時に出ます"
+    return f"{at.strftime('%H:%M')} に出ます"
 
 
 def waiting_phrase(reason, waiting, stats) -> str:
@@ -1052,6 +1127,14 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
         if one_result.action == NOT_AFTER_ACTION:
             # 4.5.6: 公開の直前に出さない期限を過ぎた。出していないので本数・窓に数えず、口座も止めずに
             # 次の原稿へ進む（この原稿は excluded_paths に入り、次の select でも not_after_passed で落ちる）。
+            continue
+        if one_result.action == GATE_ACTION:
+            # 6.2.0: 関門（1 日の上限・連投の柵）で待たせた。口座は止めない。投稿はこの回ではもう出さない
+            # （上限と柵は口座の数なので、次の原稿も同じ所で当たる）。返信は続ける。
+            skip_posts = True
+            gate_at = jst.parse(one_result.next_at)
+            if gate_at is not None and (stats.get("post_next_at") is None or gate_at < stats["post_next_at"]):
+                stats["post_next_at"], stats["post_next_why"] = gate_at, one_result.next_why
             continue
         if one_result.exit_code == 0:
             # 出した（dry-run は出したつもり）分を数える。dry-run も窓と本数で「まとめて出したら何が出るか」を見せる。
@@ -1327,6 +1410,8 @@ def _announce_for_post(chosen, resolution, account_cfg):
 
 # 4.5.6: 公開の直前に出さない期限を過ぎて出さなかった 1 本の `action`（口座は止めない・exit 0）。
 NOT_AFTER_ACTION = "not_after_passed"
+# 6.2.0: 出す直前の関門（`thth/post_gate.py`・投稿の 1 日の上限と連投の柵）で待たせた 1 本。口座は止めない。
+GATE_ACTION = "post_gate_wait"
 
 
 def _deadline_now(now):
@@ -1357,6 +1442,26 @@ def _not_after_result(account_name, state_dir, run_id, mode, chosen, now, log, *
                        file=chosen.path, error=queuefile.NOT_AFTER_PASSED)
 
 
+def _post_gate(account_name, account_cfg, state_dir, run_id, mode, chosen, now, log):
+    """出す直前の関門（`post_gate.check`）。通せば None、待たせるなら `GATE_ACTION` の結果。"""
+    from . import post_gate
+    at = jst.to_jst(now) if now is not None else jst.now_jst()
+    found = post_gate.check(account_name, account_cfg, now=at)
+    name = os.path.basename(chosen.path)
+    if found is None:
+        post_gate.clear(state_dir, name)
+        return None
+    msg = post_gate.message(name, found)
+    log(msg)
+    if post_gate.note(state_dir, name, found, now=at):
+        # 同じ原稿・同じ理由は 1 日 1 行（待つ間、毎分の回が同じ行を積まない）。
+        _append_run(state_dir, account_name, run_id, mode, "skip", chosen.path, None, now,
+                    status="ok", error=None,
+                    extra={"post_gate": found["reason"], "next_at": jst.iso(found["next_at"])})
+    return ThrowResult(exit_code=0, mode=mode, action=GATE_ACTION, message=msg, file=chosen.path,
+                       next_at=jst.iso(found["next_at"]), next_why=found["reason"])
+
+
 def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, section,
                    now, log, adapter_factory, resolution=None, via="timer",
                    crossed_quiet_hours=False) -> ThrowResult:
@@ -1374,6 +1479,12 @@ def _throw_chosen(account_name, account_cfg, state_dir, run_id, mode, chosen, se
     # run の始めの時刻で選ぶので、返信を出していた間・前の原稿を出していた間に期限を過ぎることがある。
     if queuefile.not_after_blocks(chosen.front_matter, _deadline_now(now)):
         return _not_after_result(account_name, state_dir, run_id, mode, chosen, now, log)
+    # 6.2.0（設計 起こし方 §6-2）: 予約の投稿にも、出す直前に投稿の 1 日の上限と連投の柵を通す（inflight を書く前・
+    # 何も送らないうちに）。当たればその原稿だけを待たせる（承認のまま・口座は止めない）。返信は返信の窓が数える。
+    if not select_mod.is_reply(chosen.front_matter):
+        gate_result = _post_gate(account_name, account_cfg, state_dir, run_id, mode, chosen, now, log)
+        if gate_result is not None:
+            return gate_result
     # 返信先を先に決める（inflight を書く前・何も送らないうちに断る）。
     reply_to, reply_refusal = _reply_to_for_post(chosen, resolution, account_name)
     if reply_refusal is not None:

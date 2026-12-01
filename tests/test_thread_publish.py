@@ -931,10 +931,11 @@ def test_v1とv2が同じaccountに並んでいても両方動く(thread_account
                      adapter_factory=lambda *_: adapter, now=NOW)
     assert [c["text"] for c in adapter.calls] == SEGMENTS
 
-    # 束が出し切ったので、次は v1 が出る。
+    # 束が出し切ったので、次は v1 が出る。6.2.0: 束の 3 本で連投の柵（10 分に 3）が埋まり、単発の 1 本は
+    # 出す直前の関門で窓が空くまで待つ（口座は止めない）。窓の明けた 11 分後の回で出る。
     adapter2 = FakeAdapter()
     core.throw_once(thread_account["account"]["name"], production_flag=True,
-                     adapter_factory=lambda *_: adapter2, now=NOW)
+                     adapter_factory=lambda *_: adapter2, now=NOW + datetime.timedelta(minutes=11))
     assert [c["text"] for c in adapter2.calls] == ["単発の本文。"]
 
 

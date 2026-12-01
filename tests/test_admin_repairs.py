@@ -35,7 +35,7 @@ def test_timer_cli_snapshot_http_and_mcp_inventory(credentials, systemd, monkeyp
     cache = Path(root) / 'state/_admin/timers.json'
     assert cache.stat().st_mode & 0o777 == 0o600
     assert json.loads(cache.read_text())['by_account'] == observed
-    assert observed['first']['units'][0]['unit'] == 'thth@first.timer'
+    assert observed['first']['units'][0]['unit'] == 'thth-tick.timer'
     assert tuple(u['unit'] for u in observed['first']['units']) == account_report.timer_units('first')
     assert observed['first']['units'][0]['exec_main_status'] == 7
     assert observed['first']['observed_at'] and observed['first']['units'][0]['active'] == 'active'
