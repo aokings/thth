@@ -1819,6 +1819,19 @@ def _autoset_summaries(prepared: list) -> list:
     return out
 
 
+def _repo_rel(one: dict) -> str | None:
+    """1 段目の原稿の repo の中の相対パス（`approval_ledger.rel_key`・口座の repo の外なら None）。"""
+    from . import approval_ledger
+    try:
+        repo_dir = accounts_mod.load_account(one["account"]).get("repo_dir")
+    except Exception:  # noqa: BLE001 — 読めなければ原稿の置き場の git の根で引く
+        repo_dir = None
+    try:
+        return approval_ledger.rel_key(one["path"], repo_dir if isinstance(repo_dir, str) and repo_dir else None)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str = "",
                       pending_saved: bool | None = None, gate_note: str | None = None) -> None:
     """一段目: **出す本文をすべて全文表示する**。原稿は書き換えない（確定待ちの控えだけ
@@ -1841,7 +1854,9 @@ def _show_first_stage(prepared: list, bundle: str, *, as_json: bool, note: str =
                      "not_until_confirmed": True,
                      "note": f"{NOT_UNTIL_CONFIRMED}（--confirm {bundle} を付けて実行してください）",
                      "pending_recorded": pending_saved,
-                     "files": [{"file": one["path"], "account": one["account"],
+                     # `rel`（6.2.0・監査 6.1.1 の軽い 2）: repo の中の相対パス。承認の画面は 2 段目にこれを渡す
+                     # （遠くの道は口座の repo の中の名前だけを受ける・`file` は VM の絶対パス）。
+                     "files": [{"file": one["path"], "rel": _repo_rel(one), "account": one["account"],
                                 "publish_at": one["publish_at"], "topic": one["topic"],
                                 "reply_to": one.get("reply_to"),
                                 "reply_to_file": one.get("reply_to_file"),

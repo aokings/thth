@@ -303,3 +303,99 @@ def test_12_人が数分ずつ離した予約は歩幅で遅らせない(isolate
     cfg = accounts.load_account(account["name"])
     at, why = core.next_post_plan(account["name"], cfg, now=NOW + datetime.timedelta(seconds=30))
     assert why == "future" and at.replace(second=0) == NOW + datetime.timedelta(minutes=3)
+
+
+# ================================================================== 軽い 1. timer の行は口座ごとの意味
+
+# hub の在庫の見張り（media-hub `hub/stock.py`）の読み方の写し。形（キーと値の型）を変えない柵。
+HUB_TIMER_RE = re.compile(r"timer\s*:\s*\S+\s+enabled=(\S+)\s+active=(\S+)")
+
+
+class _Systemctl:
+    def __init__(self, enabled="enabled", active="active"):
+        self.enabled, self.active = enabled, active
+
+    def __call__(self, cmd, **_kw):
+        import subprocess
+        word = self.enabled if cmd[1] == "is-enabled" else self.active
+        return subprocess.CompletedProcess(cmd, 0, stdout=word + "\n", stderr="")
+
+
+def _timer_line(timer):
+    return f"  timer       : {timer['unit']} enabled={timer['enabled']} active={timer['active']}"
+
+
+@pytest.mark.parametrize("scheduled,expect", [(True, True), (False, False)])
+def test_軽い1_見回りが動いていても予約しない口座は回らないと言う(isolated_account_factory, monkeypatch,
+                                                  scheduled, expect):
+    from thth import account_report
+    account = isolated_account_factory(scheduled=scheduled)
+    cfg = accounts.load_account(account["name"])
+    monkeypatch.setattr(account_report.shutil, "which", lambda _name: "/bin/systemctl")
+    monkeypatch.setattr(account_report.subprocess, "run", _Systemctl())
+    timer = account_report._timer_state(account["name"], cfg)
+    assert set(timer) == {"unit", "known", "enabled", "active"}
+    assert timer["unit"] == "thth-tick.timer" and timer["known"] is True
+    assert isinstance(timer["enabled"], str) and isinstance(timer["active"], str)
+    m = HUB_TIMER_RE.search(_timer_line(timer))
+    assert (m.group(1) == "enabled" and m.group(2) == "active") is expect
+
+
+# ================================================================== 監査 6.1.1 の軽い 2. 承認の画面の確定のカード
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HTML = os.path.join(ROOT, "mcp", "ui", "approvals.html")
+QREL = "docs/sns/queue/a.md"
+
+
+def _html():
+    with open(HTML, encoding="utf-8") as f:
+        return f.read()
+
+
+def _js_fn(html, name):
+    m = re.search(r"function " + name + r"\(.*?\n}\n", html, re.S)
+    assert m, name
+    return m.group(0)
+
+
+NO_NODE = object()
+
+
+def _card_from_in_node(first_stage: dict):
+    """画面の `cardFrom` を node で 1 段目の答えに当てる（node が無ければ `NO_NODE`）。"""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        return NO_NODE
+    html = _html()
+    lines = [line for line in html.splitlines()
+             if line.startswith(("var ACCOUNT=", "var CONFIRM=", "var LABEL=", "var state="))]
+    script = "\n".join([*lines, _js_fn(html, "present"), _js_fn(html, "cardFrom"),
+                        "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));",
+                        "process.stdout.write(JSON.stringify(cardFrom(d)));"])
+    got = subprocess.run([node, "-e", script], input=json.dumps(first_stage), capture_output=True, text=True,
+                         timeout=30)
+    assert got.returncode == 0, got.stderr
+    return json.loads(got.stdout)
+
+
+def test_承認の画面は1段目のrepoの中の相対パスで確定のカードを出す(tmp_path, isolated_account_factory):
+    from tests.conftest import init_git_pair, make_queue_text, run_thth
+    pair = init_git_pair(tmp_path, seed_content=make_queue_text({"status": "draft"}, body="## threads\n\n本文です。\n"))
+    isolated_account_factory(repo_dir=pair["work"], production=True, quiet_hours=None, min_interval_hours=0)
+    path = os.path.join(pair["work"], QREL)
+    first = json.loads(run_thth(["approve", path, "--json"]).stdout)
+    assert first["status"] == "confirm_required"
+    assert os.path.isabs(first["files"][0]["file"]) and first["files"][0]["rel"] == QREL
+    # 画面の原稿の型（FILE）は絶対パスを断り、相対パスを通す。
+    js = re.search(r"FILE=/(.+?)/;", _html()).group(1)
+    pattern = re.compile(js.replace("\\/", "/"))
+    assert pattern.fullmatch(first["files"][0]["file"]) is None and pattern.fullmatch(QREL)
+    card_from = _js_fn(_html(), "cardFrom")
+    assert "x.rel" in card_from and "FILE.test(x.rel)" in card_from
+    card = _card_from_in_node(first)
+    if card is not NO_NODE:
+        assert card is not None, "確定のカードが出ない（cardFrom が null）"
+        assert card["files"][0]["file"] == QREL and card["args"]["files"] == [QREL]
