@@ -12,7 +12,7 @@ import sys
 from . import (accounts, account_report, admin_log, admin_ws, analytics_report, appenv, collection_status, doctor,
                incident, jst, oauth, operations_handoff, redact, report_details, runs, timer_cleanup)
 
-FIELDS = ('production', 'hashtags', 'max_hashtags', 'min_interval_hours', 'quiet_hours',
+FIELDS = ('production', 'hashtags', 'max_hashtags', 'min_interval_hours', 'quiet_hours', 'post_jitter_minutes',
           'collect_days', 'stale_days', 'scheduled')
 TOKEN_FIELDS = ('mode_ok', 'obtained_at', 'expires_at', 'remaining_days', 'no_expiry',
                 'user_id', 'username', 'scopes', 'scopes_source', 'handle_matches', 'auth_via')

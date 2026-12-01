@@ -15,6 +15,7 @@ from . import healthcheck as healthcheck_mod
 from . import incident as incident_mod
 from . import lock as lock_mod
 from . import maintain as maintain_mod
+from . import recent_gone as recent_gone_mod
 from . import selfupdate as selfupdate_mod
 from . import sent as sent_mod
 from . import writeback as writeback_mod
@@ -268,6 +269,14 @@ def schedule(account_name: str | None = None, *, now=None, days: int | None = No
     return rows
 
 
+def _post_at_estimate(qf, publish_at, name: str, account_cfg: dict) -> str | None:
+    """schedule の行の「出す目安」（`publish_at` と違うときだけ ISO の文字列・12/1）。"""
+    from . import post_jitter
+    at = post_jitter.estimate(qf.path, publish_at, account_name=name, account_cfg=account_cfg,
+                              front_matter=qf.front_matter)
+    return at.isoformat() if at != publish_at else None
+
+
 def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None) -> list:
     """1 口座ぶんの `schedule()` の行（並べ替えない）。`unapproved_soon()` も同じ行を使う。"""
     files = core.list_queue_files(
@@ -323,6 +332,9 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
             "expired": not_after is not None and now > not_after,
             # 10/30: 緊急の札（静かな時間帯だけ越えて timer が出す）。
             "urgent": queuefile.is_urgent(fm),
+            # 12/1: 出す目安（`publish_at` に口座の `post_jitter_minutes` のずれを足した時刻）。`publish_at` と
+            # 同じなら None（揺らさない口座・夜・はてな・burst の順番待ち）。timer はこの時刻を過ぎた次の回で出す。
+            "post_at_estimate": _post_at_estimate(qf, publish_at, name, account_cfg),
             # 11/06: repo の中の相対パス（hub が原稿を名指しする・足すだけ）。
             "path": (approve_pending_mod.rel_path(qf.path, repo_dir).replace(os.sep, "/")
                      if repo_dir else os.path.basename(qf.path)),
@@ -723,6 +735,8 @@ def board_summary(now=None) -> dict:
         waiting = waiting_items(needs_review)
         approval = approve_pending_mod.summary(approve_pending_mod.split(name, account_cfg, files, now))
         soon_cell = unapproved_soon(name, now=now)[name]
+        # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・`thth/recent_gone.py`）。読むだけ。
+        recent_gone = recent_gone_mod.visible(name, state_dir, now=now, retracted_ids=retracted_ids)
         accounts_out.append({
             "account": name,
             "project": account_cfg.get("project"),
@@ -756,7 +770,11 @@ def board_summary(now=None) -> dict:
             "incident_notifications": incident_mod.summary(account_cfg, state_dir),
             # 今も解けていない止まり（無ければ None・hub が読む）。読むだけ。本物の止まりが先で、
             # 無ければ権限の不使用の見張りの知らせ（`permission_watch`・行に `level` が足してある）。
-            "stuck": incident_mod.stuck(name, state_dir) or meta_stuck.get(name),
+            # どちらも無ければ、出たばかりの投稿が消えた知らせ（`level: yellow`・止まりではない）。
+            "stuck": (incident_mod.stuck(name, state_dir) or meta_stuck.get(name)
+                      or recent_gone_mod.stuck_row(name, recent_gone)),
+            # 出て 48 時間の内に媒体から消えた自分の投稿（記録から 7 日・取り下げの記録があれば出ない）。
+            "recent_gone": recent_gone,
             "inflight_started": (inflight_diagnostic.since
                                   if inflight_diagnostic else None),
             "inflight_reason": (inflight_diagnostic.reason

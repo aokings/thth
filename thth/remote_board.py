@@ -27,7 +27,7 @@ ROW_KEYS = (
     "last_post_at", "last_collected_at", "approved_waiting", "type_mismatch",
     "unapproved_soon", "held_soon", "held_count", "held_upcoming_count",
     "needs_review", "approval_stale_count", "awaiting_confirm_count", "confirm_due_count",
-    "waiting_reply_count", "collect_pending", "inflight", "stuck", "publish_hold",
+    "waiting_reply_count", "collect_pending", "inflight", "stuck", "publish_hold", "recent_gone",
     "token_state", "token_remaining_days", "inbox_state", "running", "repo_running",
     # 画面の行の時刻・印・id（board の行には今は無いが、画面が読む欄なので来れば通す）
     "status", "publish_at", "next_publish_at", "id", "file", "queue_dir", "next_file", "counts",
@@ -64,7 +64,7 @@ def _row(row):
             value = _cell(value, "paths")
         elif key == "held_soon":
             value = _cell(value, "items")
-        elif key in ("needs_review", "cannot_say"):
+        elif key in ("needs_review", "cannot_say", "recent_gone"):
             value = _cut(value, key + "_more", out)
         out[key] = value
     return out

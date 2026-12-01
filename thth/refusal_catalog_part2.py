@@ -429,6 +429,15 @@ ENTRIES = {
         "better": "題に結論を 1 行で書くと、一覧だけで読み手に届きます",
         "doors": ("cli", "mcp"),
     },
+    "invalid_post_jitter": {
+        "kind": "refusal",
+        "why": "post_jitter_minutes（予約の時刻を散らす幅）は 0〜60 の整数の分です。",
+        "fix": "`thth account set <口座> post_jitter_minutes <0〜60> --by <名前>` で入れ直してください（0 で揺らさない）",
+        "command": "thth account set <口座> post_jitter_minutes <分> --by <名前>",
+        "better": "10〜20 分ほどから始めると、10 分ごとの回で出る時刻がばらけ、遅れの知らせ（1 時間）にも掛かりません",
+        "doors": ("cli",),
+        "since": "6.1.1",
+    },
     "invalid_project": {
         "kind": "refusal",
         "why": "project 名の形が違います（英数字と - _ . だけ・上限の字数まで）。",
@@ -462,6 +471,15 @@ ENTRIES = {
         "command": "thth location search <口座> <語>",
         "better": "場所は `thth location search <口座> <語>` で id を引いて写すと、組合せの誤りが起きません",
         "doors": ("cli", "mcp"),
+    },
+    "invalid_quiet_hours": {
+        "kind": "refusal",
+        "why": "quiet_hours は 始まり・終わり の 2 つの時刻（HH:MM・同じ時刻は不可）か、外す - です。",
+        "fix": "`thth account set <口座> quiet_hours 22:00,06:00 --by <名前>` の形で入れ直してください（外すなら -）",
+        "command": "thth account set <口座> quiet_hours 22:00,06:00 --by <名前>",
+        "better": "日をまたぐ夜は 22:00,06:00 のように始まりを後ろに書きます。揺らし（post_jitter_minutes）もこの時間へは押し出しません",
+        "doors": ("cli",),
+        "since": "6.1.1",
     },
     "invalid_range": {
         "kind": "refusal",

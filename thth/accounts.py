@@ -779,6 +779,13 @@ def load_account(name: str) -> dict:
         raise AccountError(
             f"{name}: 台帳の profile_links が受け取れません（invalid_profile_links・"
             f"http(s) の URL を最大 {PROFILE_LINKS_MAX} つ）")
+    # 12/1: 予約投稿の時刻の揺らぎ（`thth/post_jitter.py`）。0〜60 の整数のほかは既定に倒さず断る。
+    from . import post_jitter
+    if post_jitter.KEY in data and not post_jitter.valid(data[post_jitter.KEY]):
+        raise AccountError(
+            f"{name}: 台帳の {post_jitter.KEY} が受け取れません（invalid_post_jitter・"
+            f"0〜{post_jitter.MAX_MINUTES} の整数の分。0 は揺らさない。"
+            f"直すなら thth account set {name} {post_jitter.KEY} <分> --by <名前>）")
     # 4.4.1 ⑦: hub の承認の番号の無い確定を断る口座（`require_gate: true`）。真偽以外は断る。
     if "require_gate" in data and type(data["require_gate"]) is not bool:
         raise AccountError(

@@ -51,7 +51,7 @@ MIN_INTERVAL_MAX = 168
 REASONS = frozenset(("invalid_setting", "settings_loosen_requires_owner", "schedule_unavailable",
                      "ledger_unavailable", "settings_unavailable", "invalid_handle",
                      "handle_locked_by_token", "invalid_user_id", "user_id_locked_by_token",
-                     "invalid_username"))
+                     "invalid_username", "invalid_post_jitter", "invalid_quiet_hours"))
 
 
 class SettingsError(ValueError):
@@ -331,6 +331,104 @@ def change_stock_daily_min(account, value, *, by) -> dict:
     return {"account": account, "key": STOCK_DAILY_MIN_KEY, "before": before, "after": after, "changed": True}
 
 
+def _write_field(account, cfg, key, before, after, *, by, reason) -> dict:
+    """台帳の 1 項目を原子的に書き、読み直して検査し、変更ログに残す（`after` が None なら外す）。"""
+    path = _ledger_path(account)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SettingsError("ledger_unavailable") from exc
+    if not isinstance(raw, dict):
+        raise SettingsError("ledger_unavailable")
+    original = json.loads(json.dumps(raw))
+    if after is None and key != "quiet_hours":
+        raw.pop(key, None)
+    else:
+        raw[key] = after
+    secrets_fs.atomic_write_json(str(path), raw)
+    try:
+        accounts.load_account(account)
+    except accounts.AccountError:
+        secrets_fs.atomic_write_json(str(path), original)
+        raise SettingsError(reason) from None
+    admin_log.append("settings_set", account, cfg, by=by, via="cli", diff={key: [before, after]})
+    return {"account": account, "key": key, "before": before, "after": after, "changed": True}
+
+
+def post_jitter_minutes(cfg) -> int:
+    from . import post_jitter
+    return post_jitter.minutes(cfg)
+
+
+def change_post_jitter(account, value, *, by) -> dict:
+    """台帳の `post_jitter_minutes`（予約の時刻を散らす幅・0〜60 分）を置く（**運営者の CLI だけ**・12/1）。
+
+    12/1 染めと化学の Threads で予約が毎回 :38 に出てスパムとして消された件から。原稿ごとに −N〜+N 分ずらした
+    「出す目安」で timer が出す（`thth/post_jitter.py`）。`0` か `-` で外す（今のまま）。安全装置ではないので
+    `KEYS` に入れない（MCP・遠くの道からは変えない）。
+    """
+    from . import post_jitter
+    admin_log.actor(by)
+    if not accounts.name_is_safe(account):
+        raise SettingsError("invalid_setting")
+    text = str(value if value is not None else "").strip()
+    if text == "-":
+        after = None
+    elif text.isdigit() and len(text) <= 3 and post_jitter.valid(int(text)):
+        after = int(text) or None
+    else:
+        raise SettingsError("invalid_post_jitter")
+    cfg = accounts.load_account(account)
+    before = cfg.get(post_jitter.KEY)
+    if (before or None) == after and (after is not None or post_jitter.KEY not in cfg):
+        return {"account": account, "key": post_jitter.KEY, "before": before, "after": before, "changed": False}
+    return _write_field(account, cfg, post_jitter.KEY, before, after, by=by, reason="invalid_post_jitter")
+
+
+_HHMM_RE = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def parse_quiet_hours(value):
+    """`22:00,06:00`・`22:00-06:00`・`["22:00","06:00"]`・2 つの語の list を `["22:00","06:00"]` に。
+    `-`（か `null`・`none`）は None（静かな時間帯を設けない・既存の読み）。受け取れなければ断る。"""
+    if isinstance(value, (list, tuple)):
+        parts = [str(x).strip() for x in value]
+    else:
+        text = str(value if value is not None else "").strip()
+        if text.lower() in ("-", "null", "none"):
+            return None
+        if text.startswith("["):
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                raise SettingsError("invalid_quiet_hours") from None
+            if not isinstance(loaded, list):
+                raise SettingsError("invalid_quiet_hours")
+            parts = [str(x).strip() for x in loaded]
+        else:
+            parts = [x.strip() for x in re.split(r"[,\s]+|(?<=\d)-(?=\d)", text) if x.strip()]
+    if len(parts) != 2 or not all(_HHMM_RE.fullmatch(x) for x in parts) or parts[0] == parts[1]:
+        raise SettingsError("invalid_quiet_hours")
+    return parts
+
+
+def change_quiet_hours(account, value, *, by) -> dict:
+    """台帳の `quiet_hours`（静かな時間帯）を変える（**運営者の CLI だけ**・12/1 運用の頼み）。
+
+    形は既存の `["22:00","06:00"]` のまま（始まりが後ろなら日をまたぐ）。`-` で外す（`null`・設けない）。
+    それまでは台帳を手で直していた。MCP・遠くの道からは変えない（`KEYS` に無い）。
+    """
+    admin_log.actor(by)
+    if not accounts.name_is_safe(account):
+        raise SettingsError("invalid_setting")
+    after = parse_quiet_hours(value)
+    cfg = accounts.load_account(account)
+    before = cfg.get("quiet_hours")
+    if (list(before) if isinstance(before, (list, tuple)) and before else None) == after:
+        return {"account": account, "key": "quiet_hours", "before": before, "after": before, "changed": False}
+    return _write_field(account, cfg, "quiet_hours", before, after, by=by, reason="invalid_quiet_hours")
+
+
 def change_handle(account, value, *, by) -> dict:
     """台帳の `handle` を直す（**運営者の CLI だけ・トークンが無いときだけ**・10/15）。
 
@@ -513,6 +611,8 @@ def status(account, *, now=None, table=False) -> dict:
         "settings": current(cfg),
         "scheduled": scheduled(cfg),
         "quiet_hours": cfg.get("quiet_hours"),
+        # 12/1: 予約の時刻を散らす幅（分・0 は揺らさない）。足すだけ。
+        "post_jitter_minutes": post_jitter_minutes(cfg),
         "stopped": stopped,
         "publish_hold": hold,
         "ignored": [key for key in accounts.IGNORED_FIELDS if key in cfg],
@@ -537,6 +637,8 @@ def _pairs(rest):
     """`<名前> <値>`・`burst <件数> <分>` を (名前, 値) の list に。"""
     if len(rest) == 3 and rest[0] == "burst":
         return [("burst_count", rest[1]), ("burst_minutes", rest[2])]
+    if len(rest) == 3 and rest[0] == "quiet_hours":
+        return [("quiet_hours", [rest[1], rest[2]])]
     if len(rest) == 2:
         return [(rest[0], rest[1])]
     raise SettingsError("invalid_setting")
@@ -598,13 +700,17 @@ def cmd_set(args) -> int:
                    else change_scheduled(args.name, value, by=args.by) if key == "scheduled"
                    else change_stock_daily_min(args.name, value, by=args.by) if key == STOCK_DAILY_MIN_KEY
                    else change_instagram_linked(args.name, value, by=args.by) if key == INSTAGRAM_LINKED_KEY
+                   else change_post_jitter(args.name, value, by=args.by) if key == "post_jitter_minutes"
+                   else change_quiet_hours(args.name, value, by=args.by) if key == "quiet_hours"
                    else change(args.name, key, value, by=args.by, via="cli") for key, value in pairs]
     except SettingsError as exc:
         reason = str(exc) if str(exc) in REASONS else "invalid_setting"
         if reason == "invalid_setting":
             reason += (f": 名前は {'・'.join(KEYS)}・handle・user_id（- で外す）・username（名札・- で外す）・scheduled（true／false）・"
                        f"{STOCK_DAILY_MIN_KEY}（1 日の本数・- で外す）・"
-                       f"{INSTAGRAM_LINKED_KEY}（true／false・Threads の口座だけ）"
+                       f"{INSTAGRAM_LINKED_KEY}（true／false・Threads の口座だけ）・"
+                       "post_jitter_minutes（予約の時刻を散らす幅 0〜60 分・- で外す）・"
+                       "quiet_hours（22:00,06:00・- で外す）"
                        "（burst は `burst <件数> <分>` でも）・柵の行の id（"
                        + "・".join(limits_config.ACCOUNT_ROWS) + "）")
         elif reason == "invalid_handle":
@@ -612,6 +718,13 @@ def cmd_set(args) -> int:
         elif reason == "schedule_unavailable" and any(k == "scheduled" for k, _ in pairs):
             reason += (f": {args.name} は猶予（hold_minutes）が 1 以上なので timer から外しません。"
                        f"先に thth account set {args.name} hold_minutes 0 --by <名前>")
+        elif reason == "invalid_post_jitter":
+            reason += (": post_jitter_minutes は 0〜60 の整数の分です（0 か - で揺らさない）。"
+                       "なぜ: 予約が毎回同じ分に出ると機械的に見えるので、原稿ごとに ±N 分散らします。"
+                       f"例 thth account set {args.name} post_jitter_minutes 15 --by <名前>")
+        elif reason == "invalid_quiet_hours":
+            reason += (": quiet_hours は 始まり,終わり の 2 つの HH:MM（同じ時刻は不可・始まりが後ろなら日をまたぐ）か - です。"
+                       f"例 thth account set {args.name} quiet_hours 22:00,06:00 --by <名前>")
         elif reason == "invalid_username":
             reason += ": username は英数字と `.`・`_` だけ（64 字まで・数字だけは名札に使えない・先頭の @ は外す・- で外す）"
         elif reason == "invalid_user_id":
@@ -731,6 +844,13 @@ def show_status(row, *, publish_hold_line=None) -> int:
     if "x_archive_daily_reads" in s:
         print(f"  1 日（JST）に全期間の検索で読む本数の上限（x_archive_daily_reads）: {s['x_archive_daily_reads']} 本"
               "（材料集め・有償・1 本 約 0.005 USD・0 は読まない）")
+    if "quiet_hours" in row:
+        quiet = row.get("quiet_hours")
+        print(f"  静かな時間帯（quiet_hours）: {'〜'.join(quiet) if quiet else '設けない'}")
+    if "post_jitter_minutes" in row:
+        jitter = row.get("post_jitter_minutes") or 0
+        print(f"  予約の時刻の揺らぎ（post_jitter_minutes）: "
+              + (f"±{jitter} 分（原稿ごとに決まる・夜へは押し出さない）" if jitter else "揺らさない"))
     print(f"  予約の timer（scheduled）: {'載っている' if row['scheduled'] else '載っていない（予約と猶予は使えない）'}")
     reacted = row['today'].get('reactions')
     print(f"  今日（{row['today']['date']}）: 公開 {row['today']['posts']} 件・削除 {row['today']['retracts']} 件"

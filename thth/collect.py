@@ -53,6 +53,7 @@ from . import measured as measured_mod
 from . import postid as postid_mod
 from . import queuefile
 from . import redact as redact_mod
+from . import recent_gone as recent_gone_mod
 from . import reply_follow as reply_follow_mod
 from . import runs as runs_mod
 from . import writeback
@@ -828,13 +829,19 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                        for kinds in gone.values() for v in kinds.values())
     # この回で取りに行った数と、新しく「無い」になった数（`_GONE_ALL_MIN`）。
     gone_tally = {"tried": 0, "gone": 0}
+    # 出てすぐ「無い」になった自分の投稿（12/1 #10852・`thth/recent_gone.py`）。一巡のあとで記録する。
+    recent_gone_found: list = []
 
-    def note_gone(post_id, kind):
+    def note_gone(post_id, kind, *, recent=None):
         nonlocal gone_changed
         gone_tally["gone"] += 1
         mark = mark_gone(gone, post_id, kind, now)
         gone_changed = True
         log(_gone_message(account_name, str(post_id), kind, mark))
+        # 数（insights）の印が初めて付き、出て 48 時間の内なら、媒体に消された見込みとして控える。
+        if recent is not None and kind == "insights" and mark["tries"] == 1 \
+                and recent_gone_mod.is_recent(recent.get("age_hours")):
+            recent_gone_found.append({"post_id": str(post_id), **recent})
 
     def clear_gone(post_id, kind):
         nonlocal gone_changed
@@ -1035,7 +1042,11 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                         metrics.setdefault(name, None)
             except Exception as e:  # 採取の失敗で投稿を止めない
                 if _is_gone(e):
-                    note_gone(post_id, "insights")
+                    # 返信・スレッドの 2 段目以降は数えない（自分の投稿の根だけ）。
+                    is_reply = bool(fm.get("reply_to") or parents.get(str(post_id)))
+                    note_gone(post_id, "insights",
+                              recent=None if is_reply else {"posted_at": posted_at_raw,
+                                                            "age_hours": age_hours})
                 else:
                     errors.append(f"{post_id}: insights: {redact_mod.redact(str(e))}")
                 metrics = None
@@ -1073,7 +1084,13 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
 
     if gone_changed:
         write_gone(follow_state_dir, gone, now=now, log=log)
-    if gone_tally["gone"] >= _GONE_ALL_MIN and gone_tally["gone"] == gone_tally["tried"]:
+    gone_all = gone_tally["gone"] >= _GONE_ALL_MIN and gone_tally["gone"] == gone_tally["tried"]
+    # みな「無い」の回は鍵の見え方の疑い（下の gone_all）なので、消された見込みとしては控えない。
+    if recent_gone_found and not gone_all:
+        for pid in recent_gone_mod.note(follow_state_dir, recent_gone_found, now=now, log=log):
+            row = recent_gone_mod.read(follow_state_dir).get(pid) or {}
+            log(recent_gone_mod.message(account_name, pid, row))
+    if gone_all:
         errors.append(f"gone_all: 取りに行った {gone_tally['tried']} 件がみな「無い」と答えました。"
                       "なぜ: 投稿が一度に消えたより、鍵から口座が見えていない（ページの役が外れた・IG がページから"
                       "外れた）疑いが強いです。通すには: 鍵から口座が見えているかを見て、直ったら次の確かめで戻ります。"

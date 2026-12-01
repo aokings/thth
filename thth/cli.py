@@ -4238,8 +4238,11 @@ def show_schedule(rows) -> int:
         topic = f" [{row['topic']}]" if row["topic"] else ""
         # 10/30: 緊急の札（静かな時間帯だけ越えて出す）。遠くの道の行に鍵が無ければ出さない。
         urgent = " [緊急]" if row.get("urgent") else ""
+        # 12/1: 出す目安（口座の post_jitter_minutes で publish_at からずらした時刻）。違うときだけ。
+        estimate = row.get("post_at_estimate")
+        estimate = f" [目安 {str(estimate)[11:16]}]" if estimate else ""
         print(f"{str(row.get('publish_at') or '')[:16]}  {mark}  {row['account']:22} "
-              f"{row['file']:28}{topic}{urgent} {row['head']}{overdue}")
+              f"{row['file']:28}{topic}{urgent}{estimate} {row['head']}{overdue}")
     print(f"—— {len(rows)} 本（承認済み {sum(1 for r in rows if r['status'] == 'approved')}）")
     return 0
 
@@ -5253,6 +5256,9 @@ def cmd_board(args) -> int:
             hold = row.get("publish_hold")
             if hold:
                 print(f"  **{hold['message']}**")
+            # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・記録から 7 日）。
+            for gone_item in row.get("recent_gone") or []:
+                print(f"  **{gone_item['message']}**")
             # 安全装置の止め（段 4・§7.4）: 止めた行と戻す命令。
             stop_cell = row.get("guard_stop")
             if stop_cell:

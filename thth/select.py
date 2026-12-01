@@ -17,6 +17,7 @@ import os
 
 from . import adapters as adapters_mod
 from . import approval as approval_mod
+from . import post_jitter
 from . import postid as postid_mod
 from . import queuefile
 from . import tags as tags_mod
@@ -396,7 +397,7 @@ def select_one(files, *, account_name: str, account_cfg: dict,
     return _apply_timing_gate(
         validated, rejections=rejections, type_mismatch=type_mismatch,
         needs_review=needs_review, account_cfg=account_cfg, now=now,
-        last_post_at=last_post_at, bypass_pace=bypass_pace)
+        last_post_at=last_post_at, bypass_pace=bypass_pace, account_name=account_name)
 
 
 def _validate_hatena(files, *, account_name: str, account_cfg: dict):
@@ -739,7 +740,7 @@ def _apply_timing_gate(validated, *, rejections: list, type_mismatch: list,
                         needs_review: list, account_cfg: dict,
                         now: datetime.datetime,
                         last_post_at: datetime.datetime | None,
-                        bypass_pace: bool) -> SelectResult:
+                        bypass_pace: bool, account_name: str | None = None) -> SelectResult:
     """「いま出せるか」だけを決める（診断にはもう影響しない）。
 
     `_validate_all()` を通った候補（`validated`）にだけ適用する。ここで落ちても
@@ -758,8 +759,14 @@ def _apply_timing_gate(validated, *, rejections: list, type_mismatch: list,
             needs_review.append(qf.path)
             continue
 
-        # 9. publish_at が未来 → 出せる時刻ではない（診断には影響しない）
-        if publish_at > now:
+        # 9. 出す目安の時刻が未来 → 出せる時刻ではない（診断には影響しない）。目安は `publish_at` に
+        # 口座の `post_jitter_minutes` のずれを足した時刻（12/1・`thth/post_jitter.py`）。幅が無い口座・はてな・
+        # burst の順番待ちは `publish_at` そのもの。`publish_at` も承認の照合も書き換えない。`--now`（bypass_pace）
+        # は揺らしも外す（手で今すぐ試す道）。下の `stale` と `not_after` は `publish_at` のまま。
+        due_at = publish_at if bypass_pace else post_jitter.estimate(
+            qf.path, publish_at, account_name=account_name or qf.front_matter.get("account") or "",
+            account_cfg=account_cfg, front_matter=qf.front_matter)
+        if due_at > now:
             rejections.append(Rejection(qf.path, "future"))
             continue
 
