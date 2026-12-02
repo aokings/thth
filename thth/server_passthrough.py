@@ -286,13 +286,13 @@ def execute(context, request) -> dict:
     if command in ACTION_PASS:
         # 口座は名前の位置。読むだけ（pending）でも、鍵の口座で括りの台帳にある口座だけ。
         _check_account(context, names[1])
-    if command in TWO_STEP and context.lane.startswith(CONNECTOR_LANE) and (
-            ("--dry-run" in opts) == (_option(opts, "--confirm") is not None)):
-        # コネクタの鍵の止める向きの操作は 1 段で書かせない（Worker の組み方だけに頼らない・第26 12/3）。
-        raise ReportServiceError("connector_two_step_required")
     if writes:
         if not context.writes or not context.actor or not context.credential_digest:
             raise ReportServiceError("writes_not_allowed")
+        if command in TWO_STEP and context.lane.startswith(CONNECTOR_LANE) and (
+                ("--dry-run" in opts) == (_option(opts, "--confirm") is not None)):
+            # コネクタの鍵の止める向きの操作は 1 段で書かせない（Worker の組み方だけに頼らない・第26 12/3）。
+            raise ReportServiceError("connector_two_step_required")
         if command not in ACTION_PASS:
             names = resolve_targets(context, opts, names)
         # 記録の名乗りは頼みから取らない: 鍵の持ち主・レーン・鍵の id（設計 §5.2「記録に鍵の id とレーンの名」）。

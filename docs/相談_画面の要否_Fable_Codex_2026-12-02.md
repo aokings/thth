@@ -32,8 +32,8 @@ masaru 12/2: 「fableにしっかり相談して、無理に画面にしなく�
 ## 読む物（この repo の中）
 
 - 画面: `mcp/ui/queue.html`・`numbers.html`・`approvals.html`・`confirm.html`・`mcp/ui/catalog.json`
-- 設計: `docs/設計_THTH画面_MCPApps_2026-11-27.md`・`docs/設計_承認の画面_2026-11-29.md`
-- 受入: `docs/受け入れ_リモートMCPの画面_6.0.1_2026-11-29.md`・`docs/受け入れ_6.0.2_コネクタの読み_2026-11-29.md`
+- 設計: `docs/設計_THTH画面_MCPApps_2026-11-27.md` と `docs/設計_承認の画面_2026-11-29.md`
+- 受入: `docs/受け入れ_リモートMCPの画面_6.0.1_2026-11-29.md` と `docs/受け入れ_6.0.2_コネクタの読み_2026-11-29.md`
 - コネクタ: `callback/src/mcp.js`・`callback/src/mcp-tools.js`、小さな形: `thth/remote_reads.py`
 - 断りの原則: `docs/原則_前向きな断り.md`
 
