@@ -32,9 +32,11 @@ CONFIG_FILE = "notifications.json"
 # 送り終えた事象を outbox に残す日数（設計 3.3.1 §5）。以前は両方の宛先が受領した
 # 時点で消していたので、09-22 の停止の通知を送ったかどうかを翌日に言えなかった。
 RETENTION = datetime.timedelta(days=30)
-# それでも数で溢れさせない（`_validate` は 100 件で outbox_full にして通知を止める）。
-# 30 日以内でも、送り終えた事象がこの数を超えたら古い順に畳む。
+# それでも数で溢れさせない。30 日以内でも、送り終えた事象がこの数を超えたら古い順に畳む。
 RETENTION_CAP = 50
+# 送り終えていない事象も含めた上限。溢れたら止めずに古い順に落とす（`_trim`）。6.2.0 までは
+# 101 件目で `outbox_full` として読むのもやめ、宛先の無い口座の知らせが 11/19 から止まっていた。
+OUTBOX_MAX = 100
 ROLES = ("user", "admin")
 # maintain が outbox を待つ秒数（毎日 1 回なので、run の通知と重なっても 1 日遅らせない）。
 TOKEN_LOCK_WAIT_SECONDS = 60
@@ -337,8 +339,6 @@ def _open_run_event(row):
 def _validate(row):
     if not isinstance(row, dict) or row.get("version") != 1 or not isinstance(row.get("events"), list) or row.get("last") not in {None, "success", "fail"}:
         raise ValueError("invalid_outbox")
-    if len(row["events"]) > 100:
-        raise ValueError("outbox_full")
     for e in row["events"]:
         if (not isinstance(e, dict) or not re.fullmatch(r"[a-f0-9]{32}", e.get("id", ""))
                 or e.get("state") not in EVENT_STATES or not jst.parse(e.get("at"))
@@ -396,27 +396,57 @@ def _mark_sent(row, event):
                         "roles": sorted(event["accepted"])}
 
 
-def _prunable(row, now, index=0) -> bool:
-    """`index` の事象を畳んでよいか（送り終えていて、30 日を過ぎたか数が溢れた）。"""
+def _prunable(row, now, index=0, roles=ROLES) -> bool:
+    """`index` の事象を畳んでよいか（送り終えていて、30 日を過ぎたか数が溢れた）。
+
+    `roles` は送る先のある役割。宛先の無い役割には送りようが無いので、受領を待たない。
+    """
     events = row["events"]
     if len(events) <= index + 1:
         return False
     first = events[index]
-    if len(first["accepted"]) != 2 or first["repo"] not in {"written", "no_source"}:
+    if not set(roles) <= set(first["accepted"]) or first["repo"] not in {"written", "no_source"}:
         return False
     at = jst.parse(first.get("at"))
     return len(events) > RETENTION_CAP or at is None or now - at > RETENTION
 
 
-def _prune(row, now):
+def _prune(row, now, roles=ROLES):
     """送り終えた古い事象を畳む。開いた止まりは 30 日を過ぎても残し、その次から畳む
     （復旧と結ぶ相手で、消すと `_validate` が outbox を壊れたと読んで通知が止まる）。"""
     keep = _open_run_event(row) if row["last"] == "fail" else None
+    held = _held_chain(row) if row.get("held", 0) > 0 and row.get("held_notified") else []
     while row["events"]:
         index = 1 if row["events"][0] is keep else 0
-        if not _prunable(row, now, index):
-            return
+        if not _prunable(row, now, index, roles):
+            break
+        if set(roles) != set(ROLES) and any(row["events"][index] is e for e in held):
+            break  # 送らずに畳むときは、今も解けていない held を board から消さない
         row["events"].pop(index)
+    _trim(row)
+
+
+def _trim(row):
+    """送れない・書き戻せない事象で溢れた outbox を、止めずに古い順に落とす。
+
+    今も開いている止まり（run の止まり・held）は残す。それだけで溢れるときは、復旧と結ぶ
+    いちばん新しい止まりの 1 件だけを残す。
+    """
+    excess = len(row["events"]) - OUTBOX_MAX
+    if excess <= 0:
+        return
+    stops = _stop_chain(row) if row["last"] == "fail" else []
+    held = _held_chain(row) if row.get("held", 0) > 0 and row.get("held_notified") else []
+    # `_stop_chain` は復旧で切れるので、`_validate` が求める 1 件は別に足す。
+    last = [e for e in (_open_run_event(row) if row["last"] == "fail" else None,
+                        held[-1] if held else None) if e is not None]
+    for keep in (stops + held + last, last):
+        kept = {id(e) for e in keep}
+        drop = [id(e) for e in row["events"] if id(e) not in kept][:excess]
+        row["events"] = [e for e in row["events"] if id(e) not in set(drop)]
+        excess = len(row["events"]) - OUTBOX_MAX
+        if excess <= 0:
+            return
 
 
 def _attempt_left_no_trace(account, state_dir, result) -> bool:
@@ -612,6 +642,7 @@ def note_token(account, code, *, state_dir):
         row = _load(path, {"version": 1, "last": None, "events": []})
         _validate(row)
         if _token_transition(row, code):
+            _trim(row)
             _save(path, row)
         return "recorded"
     finally:
@@ -813,7 +844,8 @@ def notify(account, cfg, diag, *, state_dir, result=None, reapproval=None, confi
 
         # Keep the last transition for recovery linkage, prune only fully handled history.
         # 送り終えた事象も 30 日は残す（設計 3.3.1 §5・送ったかどうかを後から言うため）。
-        _prune(row, jst.now_jst())
+        # 宛先を 1 つも付けていない口座（hub が止まりを拾う）は、送り終えるのを待たない。
+        _prune(row, jst.now_jst(), tuple(r for r in ROLES if address(s[r])) if ready else ROLES)
         persist()
         return "processed" if ready else "not_configured"
 
