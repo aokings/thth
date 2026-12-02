@@ -73,6 +73,9 @@ def register(sub) -> None:
     p.add_argument("--wait", type=lock_mod.wait_seconds, default=0, help="ロックを待つ秒数（既定 0）")
     p.add_argument("--already-gone", dest="already_gone", action="store_true",
                    help="媒体の画面で既に消した投稿に、記録だけ足す（DELETE は呼ばない・二段確認は同じ）")
+    p.add_argument("--restored", dest="restored", action="store_true",
+                   help="--already-gone で記録した投稿を媒体が復元したとき、記録を履歴へ移す"
+                        "（媒体で読めるのを確かめる・DELETE は呼ばない・二段確認は同じ）")
     p.set_defaults(func=cmd_retract)
 
     p_loc = sub.add_parser(
@@ -343,6 +346,11 @@ def _cmd_retract(args) -> int:
     already_gone = bool(getattr(args, "already_gone", False))
     token = accounts_mod.load_token(account_cfg)
     record = _find_record(account_cfg, args.account, post_id)
+    if getattr(args, "restored", False):
+        if already_gone:
+            return _fail(args, 2, "--already-gone と --restored は一緒に使えません — 直し方: 消えたことを記録するなら "
+                                  "--already-gone、媒体が復元したなら --restored のどちらかだけを付けてください")
+        return _restore(args, account_cfg, token, record, post_id, reason=reason, by=by)
     if record is None:
         done = sent_mod.read_outside_retraction(accounts_mod.state_dir_for(args.account), post_id)
         if done is not None:
@@ -423,7 +431,7 @@ def _cmd_retract(args) -> int:
                               "もう一度 thth retract からやり直してください")
     if already_gone:
         return _do_retract(args, account_cfg, adapter_cls, token, record, post_id,
-                           reason=reason + "（媒体の画面で既に消えていた・DELETE は呼んでいない）",
+                           reason=reason + sent_mod.ALREADY_GONE_MARK,
                            by=by, url=url, delete=False)
     # **production: true が無ければ DELETE を呼ばない**（dry-run と同じ fail-closed）。
     if not approval_mod.is_true(account_cfg.get("production")):
@@ -439,6 +447,189 @@ def _cmd_retract(args) -> int:
 
     return _do_retract(args, account_cfg, adapter_cls, token, record, post_id,
                        reason=reason, by=by, url=url)
+
+
+def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
+    """`--already-gone` の記録を履歴へ移し、採取を戻す（媒体が投稿を復元したとき・二段・DELETE は呼ばない）。
+
+    直す所は 3 つ: 「消えた」の控え（`recent_gone`・`collect_gone`）→ 原稿の front-matter → `sent/`。
+    この順に書き、途中で止まれば打ち直しで残りだけ済む。記録を付けずに審査を待った投稿は控えだけ直す。
+    """
+    from . import collect as collect_mod
+    from . import recent_gone as recent_gone_mod
+    name = args.account
+    state_dir = accounts_mod.state_dir_for(name)
+
+    def look(record):
+        """いまの姿: 取り下げの印のある記録・控えの有無・原稿の書きかけ（commit か push の前）・digest の材料。"""
+        fm = (queuefile.parse(record["path"]).front_matter
+              if record is not None and record["source"] == "queue" else None)
+        row = sent_mod.read(state_dir, post_id)
+        found = [r for r in (fm, row) if r and r.get("retracted_at")]
+        gone = recent_gone_mod.read(state_dir).get(post_id)
+        notes = bool(gone and not gone.get("back_at")) or post_id in collect_mod.read_gone(state_dir)
+        half = False
+        if fm and fm.get("restored_at") and not fm.get("retracted_at"):
+            repo = writeback_mod.repo_toplevel(record["path"])
+            half = bool(repo) and _draft_change(repo, record["path"]) == "half"
+        return {"fm": fm, "row": row, "found": found, "notes": notes, "half": half,
+                "key": sorted(str(r["retracted_at"]) for r in found)}
+
+    def problem(state):
+        if not (state["found"] or state["notes"] or state["half"]):
+            return (f"post_id {post_id} に外す記録がありません — なぜ: --restored は --already-gone の記録と「消えた」の"
+                    f"控えを外す口で、この投稿にはどちらもありません。直し方: thth posts {name} で id を確かめてください。"
+                    "より良く: 記録が無い投稿は採取がそのまま続くので、することはありません")
+        if not all(str(r.get("retract_reason") or "").endswith(sent_mod.ALREADY_GONE_MARK) for r in state["found"]):
+            return (f"post_id {post_id} の記録は外しません — なぜ: THTH が媒体に削除を頼んだ取り下げで、"
+                    "--already-gone の記録ではありません。直し方: 媒体にまだ見えるなら、開発へ id を知らせてください。"
+                    "より良く: もう一度出したいときは、新しい原稿として承認を通してください")
+        return None
+
+    state = look(record)
+    refused = problem(state)
+    if refused:
+        return _fail(args, 1, refused)
+    digest = approval_mod.compute_retract_digest(
+        post_id=post_id, account=name, reason="\x1f".join([reason, "restored"] + state["key"]))
+    if args.confirm and args.confirm != digest:
+        return _fail(args, 1, f"digest が一致しないので記録を外しません。いまの digest は {digest} です。"
+                              "もう一度 thth retract --restored からやり直してください")
+    # 二段とも、その口座の鍵で 1 件読んで、自分の投稿が見えることを確かめる。
+    try:
+        seen = outside_post(account_cfg, token, post_id)
+    except (adapter_base.PostNotOwn, adapter_base.PostUnreadable) as e:
+        return _fail(args, 1, f"post_id {post_id} の記録は外しません — なぜ: {name} の鍵でこの投稿を自分の投稿として"
+                              f"読めませんでした（{redact_mod.redact(str(e))}）。直し方: 媒体のアプリで復元されたかを見て、"
+                              "見えているなら少し置いて打ち直してください。より良く: 審査の結果が出てから打つと確かです")
+    old = state["found"][0] if state["found"] else {}
+    if not args.confirm:
+        from . import refusals
+        refusals.mark_first_stage()
+        if args.json:
+            _print_json({"ok": False, "restored": False, "stage": 1, "account": name, "post_id": post_id,
+                         "permalink": seen.get("url"), "text": seen["text"], "reason": reason, "by": by,
+                         "retracted_at": old.get("retracted_at"), "digest": digest})
+            return 1
+        print(f"記録を外しません（確認の一段目です）: {name} post_id {post_id}")
+        print(f"  媒体で読めました: {seen.get('url') or '（URL なし）'}")
+        print("  媒体によっては、隠された投稿も本人の鍵では読めます。アプリの画面でも見えるか確かめてください")
+        if old:
+            print(f"  外す記録: {old.get('retracted_at')}・{old.get('retracted_by')}・{old.get('retract_reason')}")
+        else:
+            print("  取り下げの記録はありません。「消えた」の控え（と書きかけ）だけを直します")
+        print("  外すと採取が再開します（消えていた間の数字は取れません）")
+        print("--- 媒体で読んだ本文 ---")
+        print(seen["text"])
+        print("--- ここまで ---")
+        print(f"digest: {digest}")
+        print(f"記録を外すなら: thth retract {name} {post_id} --restored "
+              f"--reason {json.dumps(reason, ensure_ascii=False)} --by {json.dumps(by, ensure_ascii=False)} "
+              f"--confirm {digest}")
+        return 1
+
+    wrote = []
+    try:
+        with core._account_locks(name, account_cfg, state_dir, wait=getattr(args, "wait", 0)):
+            repo_dir = None
+            if record is not None and record["source"] == "queue":
+                repo_dir = writeback_mod.repo_toplevel(record["path"])
+                if repo_dir is None:
+                    return _fail(args, 1, f"git repo の中のファイルではないので記録できません: {record['path']}")
+                synced, sync_err, _sha = writeback_mod.sync_repo(repo_dir)
+                if not synced:
+                    return _fail(args, 1, f"repo を同期できないので記録を外しません: {sync_err}")
+                # 同期で原稿が動いた・変わったかもしれない（書きかけは探し直しで見つからないことがある）。
+                again = _find_record(account_cfg, name, post_id)
+                if again is not None and again["source"] == "queue":
+                    record = again
+                elif not os.path.exists(record["path"]):
+                    return _fail(args, 1, "確かめている間に原稿が動いたので外しません。"
+                                          "直し方: もう一度 thth retract --restored からやり直してください")
+            now_state = look(record)
+            refused = problem(now_state)
+            if refused:
+                return _fail(args, 1, refused)
+            if now_state["key"] != state["key"]:
+                return _fail(args, 1, "確かめている間に記録が変わったので外しません。"
+                                      "直し方: もう一度 thth retract --restored からやり直してください")
+            fm, row = now_state["fm"], now_state["row"]
+            if fm is not None and fm.get("retracted_at") and _draft_change(repo_dir, record["path"]) != "none":
+                return _fail(args, 1, "原稿に commit していない変更があるので記録を外しません — なぜ: その変更まで一緒に "
+                                      f"commit してしまいます（{record['path']}）。直し方: 変更を commit するか退けてから"
+                                      "打ち直してください。より良く: 原稿は別の clone で直すと混ざりません")
+            now = jst.now_jst()
+            restored_at = jst.iso(now)
+            try:
+                recent_gone_mod.mark_back(state_dir, post_id, now=now)
+                collect_mod.forget_gone(state_dir, post_id, now=now)
+            except OSError as e:
+                return _fail(args, 1, "「消えた」の控えを直せませんでした（取り下げの記録は変えていません）: "
+                                      f"{redact_mod.redact(str(e))}。直し方: 置き場の空きと権限を見て打ち直してください")
+            marks = {}
+            if fm is not None and (fm.get("retracted_at") or now_state["half"]):
+                if fm.get("retracted_at"):
+                    marks = {key: fm[key] for key in sent_mod.RETRACT_ALL_KEYS if fm.get(key)}
+                    fields = {key: "" for key in sent_mod.RETRACT_ALL_KEYS if key in fm}
+                    fields.update(restored_at=restored_at, restored_by=by, restore_reason=reason,
+                                  restored_from="・".join(str(marks.get(k) or "") for k in sent_mod.RETRACT_KEYS))
+                    writeback_mod.set_front_matter_fields(record["path"], fields)
+                else:
+                    restored_at = str(fm["restored_at"])
+                    marks = {"retracted_at": None, "restored_from": fm.get("restored_from")}
+                rel = os.path.relpath(os.path.realpath(record["path"]), os.path.realpath(repo_dir))
+                pushed, err = writeback_mod.commit_and_push(
+                    repo_dir, rel_path=rel,
+                    message=f"取り下げの記録を外した: {os.path.basename(record['path'])} post_id {post_id}（{by}）")
+                wrote.append(record["path"])
+                if not pushed:
+                    return _fail(args, 1, "原稿の記録を commit か push できませんでした: "
+                                          f"{redact_mod.redact(str(err))}。直し方: 理由を直して、もう一度 "
+                                          "thth retract --restored から打ち直してください（残りだけ済ませます。「外す記録がありません」と出たら、"
+                                          "残りは push だけで、次の同期が押し直します）",
+                                 restored=False, records=wrote, push_error=err)
+            elif fm is not None and fm.get("restored_at"):
+                # 前に原稿だけ外れて止まった。履歴は原稿の時刻にそろえる。
+                restored_at = str(fm["restored_at"])
+            if row is not None and (row.get("retracted_at") or marks):
+                wrote.append(sent_mod.mark_restored(state_dir, post_id, restored_at=restored_at, restored_by=by,
+                                                    restore_reason=reason, marks=marks))
+    except lock_mod.LockBusy:
+        return _fail(args, 1, f"{name} は既に実行中です（ロック取得失敗）。--wait <秒> で空くのを待てます")
+    if args.json:
+        _print_json({"ok": True, "restored": True, "account": name, "post_id": post_id,
+                     "permalink": seen.get("url"), "restored_at": restored_at, "restored_by": by,
+                     "restore_reason": reason, "records": wrote, "push_error": None})
+    else:
+        print(f"記録を外しました（媒体が復元した）: {name} post_id {post_id}（{restored_at}・{by}）")
+        for path in wrote:
+            print(f"  記録を履歴へ移しました: {path}")
+    return 0
+
+
+def _draft_change(repo_dir: str, path: str) -> str:
+    """原稿 1 本の、commit していない変更の種類: `none`／`half`（`--restored` の書きかけだけ）／`other`（人の変更を含む）。
+
+    `half` は、HEAD の原稿に取り下げの印があり、本文が同じで、front-matter の差が道具の鍵だけのとき。
+    """
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo_dir))
+    out = writeback_mod._run_git(repo_dir, ["status", "--porcelain", "--", rel])
+    if out.returncode == 0 and not out.stdout.strip():
+        return "none"
+    head = writeback_mod._run_git_bytes(repo_dir, ["cat-file", "blob", "HEAD:" + rel.replace(os.sep, "/")])
+    if out.returncode != 0 or head.returncode != 0:
+        return "other"
+    with open(path, "rb") as f:
+        new = writeback_mod._split_blob(f.read())
+    old = writeback_mod._split_blob(head.stdout)
+    keys = frozenset(sent_mod.RETRACT_ALL_KEYS + sent_mod.RESTORE_KEYS)
+    if old is None or new is None or old[1] != new[1]:
+        return "other"
+    if (writeback_mod._without_tool_keys(old[0], keys, frozenset())
+            != writeback_mod._without_tool_keys(new[0], keys, frozenset())):
+        return "other"
+    was, now = (writeback_mod._fm_value(x[0], "retracted_at") for x in (old, new))
+    return "half" if was and was[0] and now == [""] else "other"
 
 
 def _guard_refusal(account_name, account_cfg):

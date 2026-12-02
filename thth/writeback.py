@@ -1061,6 +1061,10 @@ _OWN_FRONT_MATTER = (
     (re.compile(r"取り下げ: (?P<name>[^/]+) post_id .+（.+）"),
      frozenset({"retracted_at", "retracted_by", "retract_reason", "retracted_via", "retracted_credential"}),
      frozenset(), "retracted"),                                          # retract_cli
+    (re.compile(r"取り下げの記録を外した: (?P<name>[^/]+) post_id .+（.+）"),
+     frozenset({"retracted_at", "retracted_by", "retract_reason", "retracted_via", "retracted_credential",
+                "restored_at", "restored_by", "restore_reason", "restored_from"}),
+     frozenset(), "restored"),                                           # retract_cli（--restored）
 )
 # `incident.py` が積む障害記録の commit の題（載せ直さない・断りの文を言い分ける）。
 INCIDENT_SUBJECT = "thth: record account incident state"
@@ -1166,6 +1170,9 @@ def _own_writeback_files(repo_dir: str, sha: str, parents: list):
                   and _fm_value(fm, "post_id")[0] and (pid is None or _fm_value(fm, "post_id") == [pid]))
         elif wrote == "segment":
             ok = pid in _fm_value(fm, "post_id", nested=True)
+        elif wrote == "restored":
+            ok = (_fm_value(fm, "retracted_at") == [""] and len(_fm_value(fm, "restored_at")) == 1
+                  and bool(_fm_value(fm, "restored_at")[0]))
         else:
             ok = len(_fm_value(fm, "retracted_at")) == 1 and bool(_fm_value(fm, "retracted_at")[0])
         return paths if ok else None

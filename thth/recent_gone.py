@@ -66,8 +66,14 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     fresh = []
     for item in candidates:
         pid = str(item["post_id"])
-        if pid in rows or not is_recent(item.get("age_hours")):
+        if not is_recent(item.get("age_hours")):
             continue
+        if pid in rows:
+            # また読めたあとにもう一度消えたときだけ記録し直す（`seen_at` は Webhook の届いた時刻）。
+            back = jst.parse(rows[pid].get("back_at"))
+            seen = item.get("seen_at", now)
+            if back is None or seen is None or seen <= back:
+                continue
         rows[pid] = {"posted_at": item.get("posted_at"), "gone_at": jst.iso(now),
                      "age_hours": round(float(item["age_hours"]), 1)}
         fresh.append(pid)
@@ -88,6 +94,23 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     return fresh
 
 
+def mark_back(state_dir: str, post_id: str, *, now) -> None:
+    """消えた記録に「また読めた」と足す（board から外れる）。無ければ何もしない。書けなければ `OSError`。
+
+    行は残す: 前に届いた Webhook の `delete` で、もう一度「消えた」と記録しないため（`note`）。
+    """
+    rows = read(state_dir)
+    row = rows.get(str(post_id))
+    if row is None or row.get("back_at"):
+        return
+    row["back_at"] = jst.iso(now)
+    path = path_for(state_dir)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"gone": dict(sorted(rows.items()))}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
 def _hours(value) -> str:
     try:
         return f"{float(value):.0f}"
@@ -101,7 +124,8 @@ def message(account: str, post_id: str, row: dict) -> str:
             f"時間で媒体から消えました。なぜ: 媒体がこの投稿を「無い」と答えました。自分で取り下げた記録が無く、"
             f"出て間もないので、媒体に消された（スパム・規約の判定など）見込みです。理由は API では取れません。"
             f"通すには: 媒体のアプリのお知らせとアカウントの状態を見て、判定が誤りなら媒体のアプリから異議を"
-            f"出してください。見終えたら thth retract {account} {post_id} --already-gone --reason … --by … で"
+            f"出してください。審査を請求したら、結果が出るまで記録しないでください（記録すると採取が止まります）。"
+            f"戻らないと決まったら thth retract {account} {post_id} --already-gone --reason … --by … で"
             f"記録すると、この知らせは消えます。もっと良く: 同じ時刻・同じ形の投稿が続いていないかを見てください"
             f"（口座の post_jitter_minutes で出す時刻を散らせます）")
 
@@ -113,7 +137,7 @@ def visible(account: str, state_dir: str, *, now, retracted_ids=()) -> list:
     out = []
     for pid, row in read(state_dir).items():
         gone_at = jst.parse(row.get("gone_at"))
-        if gone_at is None or gone_at < keep or pid in retracted:
+        if gone_at is None or gone_at < keep or pid in retracted or row.get("back_at"):
             continue
         out.append({"post_id": pid, "posted_at": row.get("posted_at"), "gone_at": row.get("gone_at"),
                     "age_hours": row.get("age_hours"),
@@ -131,7 +155,7 @@ def stuck_row(account: str, items: list) -> dict | None:
     return {"code": CODE, "since": items[0]["gone_at"],
             "what": (f"出て {RECENT_HOURS} 時間以内の自分の投稿 {len(items)} 本が媒体から消えました（{ids}）。"
                      "媒体に消された見込みです（理由は API で取れません）"),
-            "fix": ("媒体のアプリのお知らせとアカウントの状態を見て、誤りなら異議を出す。見終えたら "
+            "fix": ("媒体のアプリのお知らせとアカウントの状態を見て、誤りなら異議を出す（審査中は記録しない）。戻らないと決まったら "
                     f"thth retract {account} <post_id> --already-gone --reason … --by … で記録すると消えます"),
             "better": "同じ時刻・同じ形の投稿が続いていないかを見る（口座の post_jitter_minutes で時刻を散らせる）",
             "level": "yellow"}
