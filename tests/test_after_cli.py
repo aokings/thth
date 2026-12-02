@@ -198,7 +198,7 @@ def test_postsの欠測はnullでmin_nとcannot_sayを伴う(isolated_account_fa
     assert by_post["NO-VIEWS"]["covered"] is True
     assert any("24h の刻みが未採取: 1 本" in line for line in result["cannot_say"])
     assert any("24h views が欠測: 1 本" in line for line in result["cannot_say"])
-    assert any("views 中央値: n=1（2 未満）" in line for line in result["cannot_say"])
+    assert any("views 中央値: 採れたのは 1 本で、2 本に足りない" in line for line in result["cannot_say"])
 
 
 def test_postsの期間は下端を含み未来を含まない(isolated_account_factory):

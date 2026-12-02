@@ -2,6 +2,8 @@
 
 設計の正本: [docs/設計_THTH画面_MCPApps_2026-11-27.md](../../docs/設計_THTH画面_MCPApps_2026-11-27.md)。
 
+**12/3 から thth.me/mcp には 1 枚も載せていない**（masaru「外して直す」・[相談と実装](../../docs/相談_画面の要否_Fable_Codex_2026-12-02.md)）。戻すときは `catalog.json` の `remote_tools_off` を `remote_tools` へ移して `python3 tools/render_mcp_ui.py`。
+
 ## いま有る物（確かめ用・本物の道具は呼ばない）
 
 | ファイル | 役 |

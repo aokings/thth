@@ -9,8 +9,8 @@ JSON は手で書かない: `python -m thth.mcp_remote_tools --write` で作り�
 - 読む命令は `thth_<命令>`（`-` は `_`）。名前の位置（口座か project）は `name`、値を取る旗は旗の名（`--window-days` → `window_days`）、
   値を取らない旗は真偽。`--json` は Worker が必ず付ける（表に出さない）。表が足す旗（`--no-mark`）は VM が足す。
 - 書く命令（approve・revoke・withdraw・hold）は、原稿の相対パスを `files`、口座を `account`（必須）で取る。
-  二段の確認は `confirm`: approve は VM の digest（1 段目の答えにある）を、revoke・withdraw・hold は Worker が 1 段目で
-  出した確認の値を渡す。どちらも、同じ引数の 1 段目をこの接続が 10 分の内に受け取っていなければ Worker が断る
+  二段の確認は `confirm`: 4 つとも VM の 1 段目の答えにある値（approve は digest、revoke・withdraw・hold は
+  `--dry-run` の答えの confirm）を渡し、VM が中身と照らす。そのうえで、同じ引数の 1 段目をこの接続が 10 分の内に受け取っていなければ Worker が断る
   （人に見せる前に書く道を作らない）。`--digest-only` は出さない（1 段目は confirm を省けばよい）。
 """
 from __future__ import annotations
@@ -25,27 +25,28 @@ SCHEMA = "thth.mcp-tools/1"
 JSON_PATH = Path(__file__).resolve().parent.parent / "callback" / "src" / "mcp-tools.js"
 HEADER = ("// 生成物: `python -m thth.mcp_remote_tools --write` が括りの通り道の表（thth/server_passthrough.py）から書き出す。\n"
           "// 手で直さない。ずれは tests/test_mcp_remote_tools.py が赤にする。\n")
-HIDDEN_FLAGS = frozenset({"--json", "--digest-only"})
+HIDDEN_FLAGS = frozenset({"--json", "--digest-only", "--dry-run"})
 
 # 道具の説明（人と AI が読む 1 文）。表の命令が増えたら、ここに足さないと試験が赤になる。
 DESCRIPTIONS = {
     "board": "括りの一枚（口座ごとの未承認・予約・止まり・次の一手）を読む。読むだけ",
     "morning": "project の毎朝の一枚を読む（既読の印は付けない）。読むだけ",
     "observe": "project の観測の一枚を読む（既読の印は付けない）。読むだけ",
-    "schedule": "予約と未承認の一覧を読む（name に口座を入れるとその口座だけ）。読むだけ",
+    "schedule": ("予約と未承認の一覧を読む（name に口座を入れるとその口座だけ）。unapproved の一覧に止めた下書き（hold）は入らない"
+                 "（本数は stderr に出る）。読むだけ"),
     "where-log": "どこに出たかの記録を読む。読むだけ",
     "handoff-report": "申し送りの報告を読む（name か project で絞る）。読むだけ",
     "analytics-report": "数字の報告を読む（project・期間・切り口を選ぶ）。読むだけ",
     "unanswered": "まだ返していない返信を読む（name に口座）。読むだけ",
-    "approvals": "口座の承認の台帳を読む（name に口座）。読むだけ",
+    "approvals": "口座の承認の台帳を読む（name に口座）。at は記録した時刻で、出る時刻ではない。holds_n は止めた下書きの本数。読むだけ",
     "approve": ("原稿を承認する（2 段）。confirm を省くと本文の全文と digest を返すだけで何も書かない。"
                 "その本文を持ち主に見せ、承認すると言われたら、同じ引数に digest を confirm として付けて呼ぶ"),
-    "revoke": ("承認を取り消して draft に戻す（2 段）。confirm を省くと何をするかと確認の値を返すだけ。"
-               "持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
-    "withdraw": ("出さないと決めた draft を閉じる（undo で戻す・2 段）。confirm を省くと何をするかと確認の値を返すだけ。"
-                 "持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
+    "revoke": ("承認を取り消して draft に戻す（2 段）。confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。"
+               "省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
+    "withdraw": ("出さないと決めた draft を閉じる（undo で戻す・2 段）。confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。"
+                 "省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
     "hold": ("試しなどで止めた draft に期限（until・YYYY-MM-DD）と理由を付け、未承認の数えから外す（undo で戻す・2 段）。"
-             "confirm を省くと何をするかと確認の値を返すだけ。持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
+             "confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ"),
 }
 
 # 通り道にあるが MCP の道具にしない命令と、その理由（`server_passthrough.ACTION_PASS`）。CLI の `thth --lane` では通る。
@@ -101,11 +102,7 @@ def _tool(command: str, spec: sp.Spec, writes: bool) -> dict:
                                "items": {"type": "string", "minLength": 1, "maxLength": sp.PATH_MAX, "pattern": PATH_PATTERN},
                                "description": "原稿の、口座の repo の根からの相対パス"}
         required += ["files", "account"]
-        if "confirm" not in properties:
-            properties["confirm"] = {"type": "string", "maxLength": 128,
-                                     "description": "1 段目が返した確認の値（省くと 1 段目）"}
-        else:
-            properties["confirm"]["description"] = "1 段目が返した digest（省くと 1 段目）"
+        properties["confirm"]["description"] = "1 段目が返した確認の値（approve は digest・省くと 1 段目）"
     elif high:
         positional = "name"
         properties["name"] = {"type": "string", "maxLength": 64, "pattern": _anchored(sp.NAME)}
@@ -118,11 +115,13 @@ def _tool(command: str, spec: sp.Spec, writes: bool) -> dict:
         "name": tool_name(command),
         "command": command,
         "writes": writes,
-        "confirm": None if not writes else ("vm" if "--confirm" in spec.values else "worker"),
+        "confirm": "vm" if writes else None,
         "description": DESCRIPTIONS[command],
         "inputSchema": schema,
         "argv": {"values": values, "texts": texts, "flags": flags, "positional": positional,
-                 "always": ["--json"] if "--json" in spec.flags else []},
+                 "always": ["--json"] if "--json" in spec.flags else [],
+                 # 1 段目（confirm を省いた呼び）だけに Worker が足す旗: 何も書かずに中身を返す（`thth/stop_preview.py`）。
+                 "first": ["--dry-run"] if "--dry-run" in spec.flags else []},
         "annotations": {"readOnlyHint": not writes, "destructiveHint": writes and command != "approve",
                         "openWorldHint": False},
     }

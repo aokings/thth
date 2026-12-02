@@ -476,13 +476,13 @@ def _account_answer(account_name: str, *, topic: str | None, kind: str | None,
         cannot_say.append(f"自分の投稿の 24h views が欠測: {posts_views_missing} 本")
     if posts_stat["median"] is None:
         cannot_say.append(
-            f"自分の投稿の 24h views 中央値: n={posts_stat['n']}（{min_n} 未満）")
+            f"自分の投稿の 24h views 中央値: 採れたのは {posts_stat['n']} 本で、{min_n} 本に足りないので出さない")
     for label, values in (
             ("返信の 24h likes 中央値", likes_values),
             ("返信の 24h replies 中央値", replies_values),
             ("返信の 24h views 中央値", views_values)):
         if len(values) < min_n:
-            cannot_say.append(f"{label}: n={len(values)}（{min_n} 未満）")
+            cannot_say.append(f"{label}: 採れたのは {len(values)} 本で、{min_n} 本に足りないので出さない")
     if reply_to is not None or author_key is not None:
         cannot_say.append(
             "reply_to / author_key は返信だけの条件なので、自分の根投稿は対象外")

@@ -1,8 +1,7 @@
 """画面をリモート MCP（thth.me/mcp）に載せる部品の柵（段取り 11/30）。
 
 - `callback/src/mcp-ui.js` は `tools/render_mcp_ui.py` が mcp/ui の表と HTML から作る生成物。1 字でもずれたら赤。
-- 載せるのは `remote_tools` のある画面だけ（queue と thth_board・numbers と thth_analytics_report／thth_morning・
-  approvals と thth_approvals／thth_approve）。
+- 12/3 から画面は 1 枚も載せない（`remote_tools` は空・外した名は `remote_tools_off`）。
 - 画面はリモートの包み（{command, rc, output, workspace}）を開き、pending は thth_result で待ち、下見の道具の無いリモートでは「開く」を出さない。
 """
 from __future__ import annotations
@@ -30,10 +29,13 @@ def test_生成物が表とHTMLに合う():
     assert r.returncode == 0, r.stderr
 
 
-def test_載せるのはqueueとnumbersとapprovalsだけ():
+def test_画面は1枚も載せない_外した名は戻せるように残す():
     text = _render()
     body = json.loads(text.split("export default ", 1)[1].rstrip().rstrip(";"))
-    assert [(s["id"], s["tools"]) for s in body["screens"]] == [
+    assert body["screens"] == []
+    with open(os.path.join(ROOT, "mcp", "ui", "catalog.json"), encoding="utf-8") as f:
+        off = [(s["id"], s["remote_tools_off"]) for s in json.load(f)["screens"] if s.get("remote_tools_off")]
+    assert off == [
         ("queue", ["thth_board"]), ("numbers", ["thth_analytics_report", "thth_morning"]),
         ("approvals", ["thth_approvals", "thth_approve"])]
     assert body["mimeType"] == "text/html;profile=mcp-app"
@@ -58,7 +60,7 @@ def test_remote_toolsはリモートの読む道具だけ_書く道具は承認�
     reads = {t["name"] for t in tools if t["writes"] is False}
     writes = {t["name"] for t in tools if t["writes"] is True}
     for screen in catalog["screens"]:
-        for name in screen.get("remote_tools") or []:
+        for name in (screen.get("remote_tools") or []) + (screen.get("remote_tools_off") or []):
             if (screen["id"], name) == ("approvals", "thth_approve"):
                 assert name in writes
                 continue

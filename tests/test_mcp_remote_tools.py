@@ -41,12 +41,13 @@ def test_tool_flags_mirror_the_spec():
         props = tool["inputSchema"]["properties"]
         assert tool["inputSchema"]["additionalProperties"] is False
         # 表に無い旗（--confirm-file・--digest-only・書く命令の --by）は道具にも無い（analytics-report の --by は切り口）。
-        assert "confirm_file" not in props and "digest_only" not in props
+        assert "confirm_file" not in props and "digest_only" not in props and "dry_run" not in props
         assert not (tool["writes"] and "by" in props)
         if tool["writes"]:
             assert {"files", "account", "confirm"} <= set(props)
             assert set(tool["inputSchema"]["required"]) == {"files", "account"}
-            assert tool["confirm"] == ("vm" if "--confirm" in spec.values else "worker")
+            assert tool["confirm"] == "vm" and "--confirm" in spec.values
+            assert argv["first"] == ([] if tool["command"] == "approve" else ["--dry-run"])
         else:
             assert "confirm" not in props and tool["confirm"] is None
 
@@ -69,9 +70,9 @@ def test_every_pass_command_is_a_tool_or_says_why_not():
     assert "thth_reply" not in {tool["name"] for tool in _table()["tools"]}
 
 
-def test_hold_is_a_worker_confirmed_write_tool():
+def test_hold_is_a_vm_confirmed_write_tool():
     hold = next(tool for tool in _table()["tools"] if tool["command"] == "hold")
-    assert hold["writes"] is True and hold["confirm"] == "worker"
+    assert hold["writes"] is True and hold["confirm"] == "vm"
     assert {"until", "reason", "undo", "account", "files"} <= set(hold["inputSchema"]["properties"])
     assert hold["annotations"]["destructiveHint"] is True
 

@@ -74,13 +74,13 @@ PASS: dict[str, Spec] = {
 WRITE_PASS: dict[str, Spec] = {
     "approve": Spec(values=frozenset({"--account", "--confirm", "--approval", "--wait"}),
                     flags=frozenset({"--json", "--digest-only"}), positionals=(1, 20)),
-    "revoke": Spec(values=frozenset({"--account", "--wait"}), texts=frozenset({"--reason"}),
-                   flags=frozenset({"--json"}), positionals=(1, 20)),
-    "withdraw": Spec(values=frozenset({"--account", "--wait"}), texts=frozenset({"--reason"}),
-                     flags=frozenset({"--json", "--undo"}), positionals=(1, 20)),
-    # 試しなどで止めた draft に期限と理由（1 段・`--undo` で戻す）。`-`（標準入力）は相対パスの形で断る。
-    "hold": Spec(values=frozenset({"--account", "--until", "--wait"}), texts=frozenset({"--reason"}),
-                 flags=frozenset({"--json", "--undo"}), positionals=(1, 20)),
+    "revoke": Spec(values=frozenset({"--account", "--wait", "--confirm"}), texts=frozenset({"--reason"}),
+                   flags=frozenset({"--json", "--dry-run"}), positionals=(1, 20)),
+    "withdraw": Spec(values=frozenset({"--account", "--wait", "--confirm"}), texts=frozenset({"--reason"}),
+                     flags=frozenset({"--json", "--undo", "--dry-run"}), positionals=(1, 20)),
+    # 試しなどで止めた draft に期限と理由（`--undo` で戻す）。`-`（標準入力）は相対パスの形で断る。
+    "hold": Spec(values=frozenset({"--account", "--until", "--wait", "--confirm"}), texts=frozenset({"--reason"}),
+                 flags=frozenset({"--json", "--undo", "--dry-run"}), positionals=(1, 20)),
 }
 ALL = {**PASS, **WRITE_PASS}
 
@@ -294,7 +294,7 @@ def execute(context, request) -> dict:
     argv = [command, *opts, *names]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("THTH_WS", "THTH_ACCOUNTS_DIR", "THTH_LANE",
                                                                       "THTH_REMOTE_CONFIG"))}
-    env.update(THTH_WS=context.workspace, THTH_ACTOR=actor, NO_COLOR="1")
+    env.update(THTH_WS=context.workspace, THTH_ACTOR=actor, NO_COLOR="1", THTH_PASS_NOTES="1")
     try:
         proc = subprocess.run([sys.executable, "-m", "thth", *argv], capture_output=True, text=True,
                               timeout=TIMEOUT, env=env, stdin=subprocess.DEVNULL,
@@ -317,6 +317,9 @@ def execute(context, request) -> dict:
         # 承認の 1 段目の答え（本文と digest）が上限を超えると、切れて JSON でなくなり、Worker が 2 段目を開けない
         # （監査 6.1.0 の軽い 8）。切った答えを渡さず、本数を分けてと断る。1 段目は何も書かないので、断っても失うものは無い。
         raise ReportServiceError("approve_too_large")
+    if "--dry-run" in argv and len(stdout) > OUT_MAX:
+        # 止める向きの操作の 1 段目（`stop_preview`・本文の全文）も同じ。切った答えでは判断できない。
+        raise ReportServiceError("first_stage_too_large")
     # 答えに括りの名を付ける（括りの段 2）: CLI は鍵のファイルの控えと照らし、違えば `workspace_mismatch`。
     return {"command": argv[0], "rc": proc.returncode, "stdout": stdout[:OUT_MAX],
             "stderr": proc.stderr[:OUT_MAX // 6], "truncated": len(stdout) > OUT_MAX,

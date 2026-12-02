@@ -29,7 +29,7 @@ export default {async fetch(request,env){
   }
   if(url.pathname==='/__argv'){
     const items=await request.json();
-    return Response.json(items.map(([name,args,withConfirm])=>buildArgv(TOOLS.find(t=>t.name===name),args,{withConfirm})));
+    return Response.json(items.map(([name,args,withConfirm,first])=>buildArgv(TOOLS.find(t=>t.name===name),args,{withConfirm,first})));
   }
   const bearer=/^\/__bearer\/(.+)$/.exec(url.pathname);
   if(bearer)return Response.json({bearer:await (await personStub(env,bearer[1])).issuedBearer()});

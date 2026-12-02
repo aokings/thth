@@ -1,6 +1,6 @@
 {
-  "$comment": "THTH の画面の部品の表（正本）。設計 docs/設計_THTH画面_MCPApps_2026-11-27.md §1-3。版を上げるときは version を変える。柵は tests/test_mcp_ui_catalog.py。remote_tools は段 K のリモート MCP（thth.me/mcp・callback/src/mcp-tools.js）の道具の名で、その画面を付ける物（第24 11/28 の決め (1)・作り手 tools/render_mcp_ui.py）",
-  "version": "0.2.0",
+  "$comment": "THTH の画面の部品の表（正本）。設計 docs/設計_THTH画面_MCPApps_2026-11-27.md §1-3。版を上げるときは version を変える。柵は tests/test_mcp_ui_catalog.py。remote_tools は段 K のリモート MCP（thth.me/mcp・callback/src/mcp-tools.js）の道具の名で、その画面を付ける物（第24 11/28 の決め (1)・作り手 tools/render_mcp_ui.py）。12/3 から画面は 1 枚も載せない（外した名は remote_tools_off。戻すときは remote_tools へ移して作り直す・docs/相談_画面の要否_Fable_Codex_2026-12-02.md）",
+  "version": "0.3.0",
   "mimeType": "text/html;profile=mcp-app",
   "rules": [
     "画面の文は道具の結果（THTH の CLI の --json）から描く。AI が文を渡す口を作らない",
@@ -91,7 +91,8 @@
         "並べ替え（時刻・口座・状態）",
         "状態で絞る"
       ],
-      "remote_tools": [
+      "remote_tools": [],
+      "remote_tools_off": [
         "thth_board"
       ]
     },
@@ -258,7 +259,8 @@
           }
         }
       ],
-      "remote_tools": [
+      "remote_tools": [],
+      "remote_tools_off": [
         "thth_analytics_report",
         "thth_morning"
       ]
@@ -559,7 +561,8 @@
       ],
       "require_gate": "台帳の require_gate が true の口座（approvals の require_gate・approve の 1 段目の gate_required）は承認の釦を押せず、なぜ・どうすれば・より良くするには の断りを出す。番号の欄は画面に置かない",
       "read_only": "読むだけの接続で書く道具を呼ぶと writes_not_allowed（Worker と VM の両方）。画面はそれを見たら書く釦をすべて消し、許し直しの 1 行を出す",
-      "remote_tools": [
+      "remote_tools": [],
+      "remote_tools_off": [
         "thth_approvals",
         "thth_approve"
       ]

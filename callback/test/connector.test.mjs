@@ -292,19 +292,29 @@ test('fence 3: write tools need the first step on this connection; the second st
   const approveSkipped=await callTool(tokens.access_token,'thth_approve',{account,files:['queue/a.md'],confirm:'d'.repeat(64)});
   assert.equal(content(approveSkipped).error,'confirm_required');
   assert.equal((await sync(p,tables)).requests.length,0,'nothing reached the VM');
-  // 1 段目: Worker が何をするかと確認の値を返す（VM には頼まない）。
-  const first=content(await callTool(tokens.access_token,'thth_withdraw',args));
-  assert.equal(first.status,'confirm_required');assert.deepEqual(first.files,['queue/a.md']);assert.equal(first.account,account);
-  assert.equal((await sync(p,tables)).requests.length,0);
-  // 引数を変えた 2 段目・違う値は通らない。
+  // 1 段目: VM が何も書かずに（--dry-run）本文の全文・宛先・出る時刻と確認の値を返す。
+  const value='c'.repeat(32);
+  const f=callTool(tokens.access_token,'thth_withdraw',args);
+  const i0=await vmAnswer(p,tables,{command:'withdraw',rc:0,stdout:JSON.stringify({status:'confirm_required',dry_run:true,confirm:value,files:[{file:'queue/a.md',text:'本文の全文',when:'2026-12-10T19:00:00+09:00 に出る予定'}]}),stderr:'',truncated:false,workspace:ws});
+  assert.deepEqual(i0.body.argv,['withdraw','--account='+account,'--reason=not today','--json','--dry-run','--','queue/a.md']);
+  const first=content(await f).output;
+  assert.equal(first.status,'confirm_required');assert.equal(first.files[0].text,'本文の全文');
+  // 引数を変えた 2 段目は通らない（VM に頼まない）。
   assert.equal(content(await callTool(tokens.access_token,'thth_withdraw',{...args,files:['queue/b.md'],confirm:first.confirm})).error,'confirm_required');
-  assert.equal(content(await callTool(tokens.access_token,'thth_withdraw',{...args,confirm:opaque()})).error,'confirm_mismatch');
-  const second=callTool(tokens.access_token,'thth_withdraw',{...args,confirm:first.confirm});
+  assert.equal(content(await callTool(tokens.access_token,'thth_withdraw',{...args,confirm:''})).error,'invalid_request','an empty confirm never becomes a write');
+  assert.equal((await sync(p,tables)).requests.length,0);
+  const second=callTool(tokens.access_token,'thth_withdraw',{...args,confirm:value});
   const item=await vmAnswer(p,tables,{command:'withdraw',rc:0,stdout:'{"withdrawn":1}',stderr:'',truncated:false,workspace:ws});
-  assert.deepEqual(item.body.argv,['withdraw','--account='+account,'--reason=not today','--json','--','queue/a.md']);
+  // 2 段目は値を VM に渡す（中身が変わっていれば VM が断る）。--dry-run は付かない。
+  assert.deepEqual(item.body.argv,['withdraw','--account='+account,'--confirm='+value,'--reason=not today','--json','--','queue/a.md']);
   assert.equal(content(await second).output.withdrawn,1);
   // 控えは 1 度だけ。
-  assert.equal(content(await callTool(tokens.access_token,'thth_withdraw',{...args,confirm:first.confirm})).error,'confirm_required');
+  assert.equal(content(await callTool(tokens.access_token,'thth_withdraw',{...args,confirm:value})).error,'confirm_required');
+  // 1 段目を VM が断れば 2 段目は開かない。
+  const bad=callTool(tokens.access_token,'thth_revoke',args);
+  await vmAnswer(p,tables,{command:'revoke',rc:1,stdout:'{"status":"refused","not_until_confirmed":true}',stderr:'',truncated:false,workspace:ws});
+  assert.equal((await bad).isError,true);
+  assert.equal(content(await callTool(tokens.access_token,'thth_revoke',{...args,confirm:value})).error,'confirm_required');
   // approve: 1 段目は VM が本文と digest を返す（--confirm なし）。2 段目は digest を VM に渡す。
   const a1=callTool(tokens.access_token,'thth_approve',{account,files:['queue/a.md']});
   const i1=await vmAnswer(p,tables,{command:'approve',rc:0,stdout:'{"digest":"'+'e'.repeat(64)+'","body":"本文"}',stderr:'',truncated:false,workspace:ws});
@@ -398,7 +408,7 @@ test('fence 5: every tool\'s argv built by the Worker is accepted as is by the V
       else if(name==='name')args[name]='acct-a';
       else args[name]='7';
     }
-    items.push([tool.name,args,false]);
+    items.push([tool.name,args,false,tool.writes]);
     if(tool.confirm==='vm')items.push([tool.name,{...args,confirm:'e'.repeat(64)},true]);
   }
   const samples=await argvOf(items);
@@ -576,7 +586,9 @@ test('a confirm value from one connection does not open the second step on anoth
   const t1=await connect(p1);const {tables:tables1}=await vmIssue(p1,ws1,account);
   const t2=await connect(p2);const {tables:tables2}=await vmIssue(p2,ws2,account);
   const args={account,files:['queue/a.md']};
-  const first=content(await callTool(t1.access_token,'thth_withdraw',args));assert.equal(first.status,'confirm_required');
+  const asked=callTool(t1.access_token,'thth_withdraw',args);
+  await vmAnswer(p1,tables1,{command:'withdraw',rc:0,stdout:JSON.stringify({status:'confirm_required',confirm:'c'.repeat(32)}),stderr:'',truncated:false,workspace:ws1});
+  const first=content(await asked).output;assert.equal(first.status,'confirm_required');
   assert.equal(content(await callTool(t2.access_token,'thth_withdraw',{...args,confirm:first.confirm})).error,'confirm_required');
   assert.equal((await sync(p2,tables2)).requests.length,0);assert.equal((await sync(p1,tables1)).requests.length,0);
 });
@@ -808,30 +820,13 @@ test('screen fence: clients that do not say the UI extension see the same initia
   assert.equal((await mcp(tokens.access_token,'resources/list')).error.code,-32601);
 });
 
-test('screen: a UI client gets resources, thth_board points at ui://thth/queue, the number reads at ui://thth/numbers, approvals and approve at ui://thth/approvals, and the HTML has no outside address',async()=>{
+test('no screens (12/3): a UI client sees exactly what a plain client sees',async()=>{
   const p=await person();
   const tokens=await connect(p);
-  const init=await mcp(tokens.access_token,'initialize',UI_CLIENT);
-  assert.deepEqual(init.result.capabilities,{tools:{listChanged:false},resources:{}});
-  const tools=(await mcp(tokens.access_token,'tools/list')).result.tools;
-  assert.deepEqual(tools.filter(t=>'_meta' in t).map(t=>[t.name,t._meta]),[
-    ['thth_analytics_report',{ui:{resourceUri:'ui://thth/numbers'}}],
-    ['thth_approvals',{ui:{resourceUri:'ui://thth/approvals'}}],
-    ['thth_board',{ui:{resourceUri:'ui://thth/queue'}}],
-    ['thth_morning',{ui:{resourceUri:'ui://thth/numbers'}}],
-    ['thth_approve',{ui:{resourceUri:'ui://thth/approvals'}}]]);
-  // 書く道具で画面が付くのは approve だけ（1 段目を確定のカードに描く・設計_承認の画面 §9 の 1）。
-  assert.deepEqual(tools.filter(t=>'_meta' in t&&t.annotations.readOnlyHint!==true).map(t=>t.name),['thth_approve']);
-  assert.deepEqual(tools.map(t=>t.name),[...TOOLS.map(t=>t.name),'thth_result'],'the same tools, only the screen pointer is added');
-  const listed=(await mcp(tokens.access_token,'resources/list')).result.resources;
-  assert.deepEqual(listed.map(r=>[r.uri,r.mimeType]),[['ui://thth/queue',UI_MIME],['ui://thth/numbers',UI_MIME],['ui://thth/approvals',UI_MIME]]);
-  for(const uri of ['ui://thth/queue','ui://thth/numbers','ui://thth/approvals']){
-    const read=(await mcp(tokens.access_token,'resources/read',{uri})).result.contents;
-    assert.equal(read.length,1);assert.equal(read[0].mimeType,UI_MIME);
-    const html=read[0].text;
-    assert.ok(html.toLowerCase().startsWith('<!doctype html>'),uri+' is an HTML page');
-    assert.equal(/https?:\/\//i.test(html.replace(/<!--[\s\S]*?-->/g,'')),false,'no outside address in '+uri);
-    assert.ok(html.includes("'thth_result'"),uri+' waits with thth_result');
-  }
-  assert.equal((await mcp(tokens.access_token,'resources/read',{uri:'ui://thth/other'})).error.code,-32602);
+  const plain=[strip(await mcp(tokens.access_token,'initialize',NO_UI_CLIENTS['能力が空'])),strip(await mcp(tokens.access_token,'tools/list'))];
+  const ui=[strip(await mcp(tokens.access_token,'initialize',UI_CLIENT)),strip(await mcp(tokens.access_token,'tools/list'))];
+  assert.deepEqual(ui,plain);
+  assert.equal(ui.join('').includes('ui://'),false);assert.equal(ui.join('').includes('画面'),false);
+  for(const method of ['resources/list','resources/read'])
+    assert.equal((await mcp(tokens.access_token,method,{uri:'ui://thth/queue'})).error.code,-32601,method);
 });

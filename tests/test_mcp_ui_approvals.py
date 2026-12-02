@@ -73,7 +73,7 @@ def test_読むだけの接続を見たら書く釦を消す():
 def test_会話の中の画面はCLIの手の1行がある():
     assert "会話の中の画面は CLI の手です" in _html()
     with open(os.path.join(ROOT, "callback", "src", "mcp.js"), encoding="utf-8") as f:
-        assert "会話の中の画面は CLI の手です" in f.read()
+        assert "会話の中の画面" not in f.read()  # 12/3 画面を外した
 
 
 def test_画面が呼ぶのは目録の行動の道具だけ():
@@ -83,7 +83,7 @@ def test_画面が呼ぶのは目録の行動の道具だけ():
     called = set(re.findall(r"ththBridge\.call\('([a-z_]+)',", _html()))
     called |= {"thth_" + c for c in ("approve", "hold", "revoke", "withdraw")}  # 'thth_'+command
     assert called <= allowed, called - allowed
-    assert screen["remote_tools"] == ["thth_approvals", "thth_approve"]
+    assert screen["remote_tools"] == [] and screen["remote_tools_off"] == ["thth_approvals", "thth_approve"]
 
 
 # ---- VM の側 ----

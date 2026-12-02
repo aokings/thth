@@ -124,7 +124,7 @@ def test_write_allowed(argv, want):
     (["hold", "--account", "a", "-"], "invalid_request"),                                # 標準入力
     (["hold", "--by", "x", "--account", "a", "q.md"], "pass_unsupported"),
     (["hold", "--account", "a", "--until", "2026/12/01", "q.md"], "invalid_request"),     # 値に `/`
-    (["hold", "--account", "a", "--confirm", "x", "q.md"], "pass_unsupported"),           # hold に二段は無い
+    (["hold", "--account", "a", "--confirm", "", "q.md"], "invalid_request"),             # 空の確認の値
     (["reply", "pending", "a"], "invalid_request"),                                      # id が無い
     (["reply", "hide", "a", "1"], "pass_unsupported"),                                   # 表に無い小さな命令
     (["reply", "unhide", "a", "1"], "pass_unsupported"),

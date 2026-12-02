@@ -14,6 +14,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {
      "compare_previous": "--compare-previous",
      "per_post_clicks": "--per-post-clicks",
@@ -97,6 +98,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": "name",
     "texts": {},
@@ -104,7 +106,7 @@ export default {
    },
    "command": "approvals",
    "confirm": null,
-   "description": "口座の承認の台帳を読む（name に口座）。読むだけ",
+   "description": "口座の承認の台帳を読む（name に口座）。at は記録した時刻で、出る時刻ではない。holds_n は止めた下書きの本数。読むだけ",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -132,6 +134,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": null,
     "texts": {},
@@ -158,6 +161,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": "name",
     "texts": {},
@@ -197,6 +201,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {
      "counts_only": "--counts-only",
      "no_world": "--no-world"
@@ -241,6 +246,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {
      "counts_only": "--counts-only",
      "no_world": "--no-world"
@@ -285,6 +291,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {
      "unapproved": "--unapproved"
     },
@@ -297,7 +304,7 @@ export default {
    },
    "command": "schedule",
    "confirm": null,
-   "description": "予約と未承認の一覧を読む（name に口座を入れるとその口座だけ）。読むだけ",
+   "description": "予約と未承認の一覧を読む（name に口座を入れるとその口座だけ）。unapproved の一覧に止めた下書き（hold）は入らない（本数は stderr に出る）。読むだけ",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -335,6 +342,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": "name",
     "texts": {},
@@ -377,6 +385,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": null,
     "texts": {},
@@ -421,6 +430,7 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [],
     "flags": {},
     "positional": "files",
     "texts": {},
@@ -448,7 +458,7 @@ export default {
       "type": "string"
      },
      "confirm": {
-      "description": "1 段目が返した digest（省くと 1 段目）",
+      "description": "1 段目が返した確認の値（approve は digest・省くと 1 段目）",
       "maxLength": 64,
       "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
       "type": "string"
@@ -490,6 +500,9 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [
+     "--dry-run"
+    ],
     "flags": {
      "undo": "--undo"
     },
@@ -499,13 +512,14 @@ export default {
     },
     "values": {
      "account": "--account",
+     "confirm": "--confirm",
      "until": "--until",
      "wait": "--wait"
     }
    },
    "command": "hold",
-   "confirm": "worker",
-   "description": "試しなどで止めた draft に期限（until・YYYY-MM-DD）と理由を付け、未承認の数えから外す（undo で戻す・2 段）。confirm を省くと何をするかと確認の値を返すだけ。持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
+   "confirm": "vm",
+   "description": "試しなどで止めた draft に期限（until・YYYY-MM-DD）と理由を付け、未承認の数えから外す（undo で戻す・2 段）。confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -515,8 +529,9 @@ export default {
       "type": "string"
      },
      "confirm": {
-      "description": "1 段目が返した確認の値（省くと 1 段目）",
-      "maxLength": 128,
+      "description": "1 段目が返した確認の値（approve は digest・省くと 1 段目）",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
       "type": "string"
      },
      "files": {
@@ -569,6 +584,9 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [
+     "--dry-run"
+    ],
     "flags": {},
     "positional": "files",
     "texts": {
@@ -576,12 +594,13 @@ export default {
     },
     "values": {
      "account": "--account",
+     "confirm": "--confirm",
      "wait": "--wait"
     }
    },
    "command": "revoke",
-   "confirm": "worker",
-   "description": "承認を取り消して draft に戻す（2 段）。confirm を省くと何をするかと確認の値を返すだけ。持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
+   "confirm": "vm",
+   "description": "承認を取り消して draft に戻す（2 段）。confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -591,8 +610,9 @@ export default {
       "type": "string"
      },
      "confirm": {
-      "description": "1 段目が返した確認の値（省くと 1 段目）",
-      "maxLength": 128,
+      "description": "1 段目が返した確認の値（approve は digest・省くと 1 段目）",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
       "type": "string"
      },
      "files": {
@@ -637,6 +657,9 @@ export default {
     "always": [
      "--json"
     ],
+    "first": [
+     "--dry-run"
+    ],
     "flags": {
      "undo": "--undo"
     },
@@ -646,12 +669,13 @@ export default {
     },
     "values": {
      "account": "--account",
+     "confirm": "--confirm",
      "wait": "--wait"
     }
    },
    "command": "withdraw",
-   "confirm": "worker",
-   "description": "出さないと決めた draft を閉じる（undo で戻す・2 段）。confirm を省くと何をするかと確認の値を返すだけ。持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
+   "confirm": "vm",
+   "description": "出さないと決めた draft を閉じる（undo で戻す・2 段）。confirm を省くと本文の全文・宛先・出る時刻・何が起きるかと確認の値を返すだけで何も書かない。省かず持ち主に見せて、そうすると言われたら同じ引数に confirm を付けて呼ぶ",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -661,8 +685,9 @@ export default {
       "type": "string"
      },
      "confirm": {
-      "description": "1 段目が返した確認の値（省くと 1 段目）",
-      "maxLength": 128,
+      "description": "1 段目が返した確認の値（approve は digest・省くと 1 段目）",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:+,-]{1,64}$",
       "type": "string"
      },
      "files": {

@@ -5,11 +5,11 @@
 // VM の通り道（段 3 の `ws_command`）に届く。権威は VM（通すか・旗の検めは `server_passthrough`）。
 //
 // - 道具は `mcp-tools.js`（Python の `thth/mcp_remote_tools.py` が通り道の表から作る・ずれたら試験が赤）と `thth_result`。
-// - 書く道具（approve・revoke・withdraw・hold）は二段: confirm を省いた 1 段目の答えをこの接続に返したことを Connector に残し、
+// - 書く道具（approve・revoke・withdraw・hold）は二段（1 段目の中身も確認の値も VM が作り、2 段目で VM が照らす）: confirm を省いた 1 段目の答えをこの接続に返したことを Connector に残し、
 //   2 段目はその控えが無ければ VM に頼まない（人に見せる前に書かない）。読むだけの接続には書く道具を出さず、呼べば断る。
 // - HTTP の誤りは運び方のためだけ: token が無い・効かないときの 401（client が sign-in を始める）、形の違う頼み、429・503。
 //   THTH の断りは道具の結果（isError・符丁・次の一手）。鍵の反映待ちは 401 にしない（client が再ログインを始めてしまう）。
-import {boundedBody,personStub,publicQuota,opaque} from './person.js';
+import {boundedBody,personStub,publicQuota} from './person.js';
 import {digest,reply} from './relay.js';
 import {workspaceCall,workspaceResult,WORKSPACE_REQUEST_ID} from './api.js';
 import {connectorStub,unauthorized} from './oauth.js';
@@ -40,10 +40,10 @@ const NEXT={
   workspace_required:'持ち主の括りが 2 つ以上あります。同意の頁で括りを入れて接続をやり直してもらう',
   workspace_has_no_accounts:'その括りにはまだ口座がありません',
 };
-const COACH='THTH の道具です。あなたは持ち主のために動きます。書く道具（approve・revoke・withdraw・hold）は 2 段: confirm を省いて呼ぶと何をするか（approve は本文の全文）と確認の値だけが返ります。'+
+const COACH='THTH の道具です。あなたは持ち主のために動きます。書く道具（approve・revoke・withdraw・hold）は 2 段: confirm を省いて呼ぶと、本文の全文・宛先・出る時刻・何が起きるかと確認の値だけが返り、何も書きません。'+
   'その中身を省かず持ち主に見せ、そうすると言われたときだけ、同じ引数に confirm を付けて呼んでください。断りは {error, next} です。next に従ってください。'+
   'pending が返ったら、あとで thth_result を同じ request_id で呼び、書く道具を送り直さないでください。'+
-  '会話の中の画面は CLI の手です: 画面で押した物も、同じ書く道具の 2 段を通って VM の thth が行います（画面で押しても人が押した証明にはならず、確かめは digest）。';
+  '答えは持ち主の言葉で: 対応が要ること、次に出る物、確かめられなかったことの順に短く。欠けた数を 0 と言わず、道具の欄の名をそのまま並べないでください。';
 const RESULT_TOOL={name:'thth_result',title:'thth_result',description:'前に pending が返った道具の答えを request_id で取り出す（読むだけ）。まだなら少し置いてもう一度。書く道具を送り直さない',
   inputSchema:{type:'object',properties:{request_id:{type:'string',maxLength:96}},required:['request_id'],additionalProperties:false},
   annotations:{readOnlyHint:true,openWorldHint:false}};
@@ -53,7 +53,7 @@ const RESULT_TOOL={name:'thth_result',title:'thth_result',description:'前に pe
 const UI_EXT='io.modelcontextprotocol/ui';
 export function wantsUi(params){
   const ext=params&&typeof params==='object'?params.capabilities?.extensions?.[UI_EXT]:undefined;
-  return !!ext&&typeof ext==='object'&&Array.isArray(ext.mimeTypes)&&ext.mimeTypes.includes(UI.mimeType);
+  return UI.screens.length>0&&!!ext&&typeof ext==='object'&&Array.isArray(ext.mimeTypes)&&ext.mimeTypes.includes(UI.mimeType);
 }
 const UI_BY_TOOL=Object.fromEntries(UI.screens.flatMap(s=>s.tools.map(t=>[t,s.uri])));
 const UI_BY_URI=Object.fromEntries(UI.screens.map(s=>[s.uri,s]));
@@ -66,7 +66,7 @@ const refusal=(error,extra={})=>({...toolText({error,...extra,next:extra.next??N
 const describe=tool=>({name:tool.name,title:tool.name,description:tool.description,inputSchema:tool.inputSchema,annotations:tool.annotations});
 
 // 道具の引数を argv に組む（形の検めはここでも 1 度。最後の検めは VM の `server_passthrough._parse`）。
-export function buildArgv(tool,args,{withConfirm}={}){
+export function buildArgv(tool,args,{withConfirm,first}={}){
   const props=tool.inputSchema.properties,required=tool.inputSchema.required??[];
   if(!args||typeof args!=='object'||Array.isArray(args))return null;
   for(const key of Object.keys(args))if(!Object.hasOwn(props,key))return null;
@@ -94,6 +94,7 @@ export function buildArgv(tool,args,{withConfirm}={}){
   for(const [name,flag] of Object.entries(map.texts))if(Object.hasOwn(args,name))out.push(flag+'='+args[name]);
   for(const [name,flag] of Object.entries(map.flags))if(args[name]===true)out.push(flag);
   out.push(...map.always);
+  if(first)out.push(...(map.first??[]));
   // 位置の引数は `--` のあと（VM はコネクタの鍵の位置の引数を `--` のあとにだけ受け、そこからは旗と読まない）。
   if(map.positional==='name'&&Object.hasOwn(args,'name'))out.push('--',args.name);
   if(map.positional==='files')out.push('--',...args.files);
@@ -154,6 +155,7 @@ async function mcpInner(request,env,url){
     const id=Object.hasOwn(message,'id')?message.id:null,params=message.params??{};
     if(message.method.startsWith('notifications/'))return new Response(null,{status:202,headers:{'cache-control':'no-store'}});
     const c={env,...device.body};
+    if(!UI.screens.length)c.ui=false;   // 画面を 1 枚も載せない版（12/3）: 前に画面の client と控えた接続にも何も足さない
     if(message.method==='initialize'){
       const asked=typeof params.protocolVersion==='string'&&PROTOCOLS.includes(params.protocolVersion)?params.protocolVersion:PROTOCOLS[0];
       const ui=wantsUi(params);
@@ -213,29 +215,20 @@ async function call(name,args,c){
     if(rid[2]!==c.workspace)return refusal('forbidden');
     return finish(await workspaceResult(c.env,sha256,args.request_id),c,null);
   }
-  const argv=buildArgv(tool,args,{withConfirm:tool.confirm==='vm'});
+  const argv=buildArgv(tool,args,{withConfirm:true,first:tool.writes&&!Object.hasOwn(args,'confirm')});
   if(!argv)return refusal('invalid_request');
   let hash=null,first=false;
   if(tool.writes){
     hash=await confirmHash(c.device_id,name,args);
     if(!Object.hasOwn(args,'confirm')){
       first=true;
-      if(tool.confirm==='worker'){
-        // revoke・withdraw・hold の CLI に 2 段は無いので、1 段目は Worker が答える（VM には何も頼まない）。
-        const value=opaque();
-        const noted=await connectorStub(c.env).noteConfirm(c.device_id,hash,value);
-        if(noted.status!==200)return refusal('mcp_unavailable',{next:'何もしていません。1 回だけやり直す'});
-        const {account,files,...rest}=args;
-        return toolText({status:'confirm_required',command:tool.command,account,files,...rest,workspace:c.workspace,confirm:value,
-          next:'この中身（口座・原稿・理由）を持ち主に見せ、そうすると言われたら同じ引数に confirm を付けて呼ぶ / show this to the person, then call again with confirm'});
-      }
     }else{
-      const taken=await connectorStub(c.env).takeConfirm(c.device_id,hash,tool.confirm==='worker'?args.confirm:null);
+      const taken=await connectorStub(c.env).takeConfirm(c.device_id,hash,null);
       if(taken.status!==200)return refusal(taken.body?.error==='confirm_mismatch'?'confirm_mismatch':'confirm_required');
     }
   }
   const answered=await workspaceCall(c.env,sha256,c.workspace,TABLE.operation,{account:c.account,argv});
-  // approve の 1 段目は VM が本文と digest を返す（何も書かない）。返せた（または pending）ときだけ 2 段目を開ける。
+  // 1 段目は VM が本文の全文・宛先・出る時刻と確認の値を返す（何も書かない・approve は digest、ほかは `--dry-run`）。返せた（または pending）ときだけ 2 段目を開ける。
   // CLI の 1 段目は rc 1（断りではない・cli.py の cmd_approve）。rc 1 でも 1 段目の答えなら開ける（設計_承認の画面 7）。
   if(first&&(answered.status===200&&!answered.body?.error&&(answered.body?.rc===0||firstStage(answered.body))||answered.status===202))
     await connectorStub(c.env).noteConfirm(c.device_id,hash,null);

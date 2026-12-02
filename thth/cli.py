@@ -2089,7 +2089,8 @@ def _revoke_paths_from_stdin() -> list:
             if line.strip() and not line.strip().startswith("#")]
 
 
-def _revoke_one(path: str, repo_dir: str, *, account, revoked_by: str, revoked_at: str, reason) -> str | None:
+def _revoke_one(path: str, repo_dir: str, *, account, revoked_by: str, revoked_at: str, reason,
+                dry: bool = False) -> str | None:
     """1 本を取り消す（**repo のロックの中・同期のあとで呼ぶ**）。断るなら理由、取り消したら None。"""
     # **スレッド連投も止められる**（設計 §4）。v1 の parse は `thth: 2` を
     # malformed にするので、ここで分岐しないと**止める手段が無くなる。**
@@ -2136,6 +2137,8 @@ def _revoke_one(path: str, repo_dir: str, *, account, revoked_by: str, revoked_a
     trouble = _ledger_problem([fm.get("account")])
     if trouble:
         return trouble
+    if dry:
+        return None
     try:
         approval_ledger.record([{
             "account": fm.get("account"), "file": approval_ledger.rel_key(path, repo_dir),
@@ -2176,6 +2179,71 @@ def _revoke_thread_report(path: str, repo_dir: str):
     except (OSError, UnicodeDecodeError):
         return None
     return None
+
+
+def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, paths: list, refused: list, check):
+    """`--dry-run`・`--confirm` の門（revoke・withdraw・hold・`stop_preview`）。
+
+    `--dry-run` なら 1 段目を出して rc を返す。`--confirm` なら None（呼び手がロックの中で `_stop_confirmed` を見る）。
+    どちらも repo は 1 つだけ（確認の値がロック 1 つの中で決まるように）。`check(path, repo_dir)` は書く手前までの検め。
+    """
+    from . import stop_preview
+    dry, confirm = bool(getattr(args, "dry_run", False)), getattr(args, "confirm", None)
+    if not dry and confirm is None:
+        return None
+    if dry and confirm is not None:
+        print("--dry-run と --confirm は一緒に使えません（先に --dry-run、その答えの値を --confirm に）。", file=sys.stderr)
+        return 2
+    if len(by_repo) > 1:
+        print("別々の repo の原稿を一度に確かめられません（--account か repo ごとに分けてください）: "
+              + " / ".join(sorted(by_repo)), file=sys.stderr)
+        return 2
+    if not dry:
+        return None
+    checked, value, refused = [], None, list(refused)
+    for repo_dir in by_repo:
+        repo_lock = lock_mod.AccountLock(accounts_mod.repo_lock_path_for(repo_dir))
+        try:
+            lock_mod.acquire(repo_lock, getattr(args, "wait", 0))
+        except lock_mod.LockBusy:
+            print(f"いまこの repo を別の実行が使っています（{repo_dir}）。--wait <秒> で空くのを待てます。", file=sys.stderr)
+            return 1
+        try:
+            # 下見なので、手元の書き戻しの commit を載せ直さない（push しない・approve の 1 段目と同じ）。
+            synced, sync_err, _sha = writeback_mod.sync_repo_no_push(repo_dir)
+            if not synced:
+                print(f"repo を同期できないので下見を出せません（いまの状態が判りません）: {sync_err}", file=sys.stderr)
+                return 1
+            value = stop_preview.confirm_value(command, undo, values, paths, repo_dir)
+            for path in by_repo[repo_dir]:
+                problem = check(path, repo_dir)
+                if problem:
+                    refused.append((path, problem))
+                else:
+                    checked.append((path, repo_dir))
+            body = stop_preview.payload(command, undo, values, by_repo, checked, refused, value,
+                                        getattr(args, "account", None))
+        finally:
+            repo_lock.release()
+        if not checked and not args.json:
+            for _path, problem in refused:
+                print(problem, file=sys.stderr)
+            return 1
+        return stop_preview.show(body, args.json, _print_json)
+    for _path, problem in refused:
+        print(problem, file=sys.stderr)
+    return 1
+
+
+def _stop_confirmed(args, command: str, undo: bool, values: dict, paths: list, repo_dir: str) -> str | None:
+    """`--confirm` の値がいまの中身と合うか（repo のロックの中・同期のあと）。合わなければ断る理由。"""
+    from . import stop_preview
+    confirm = getattr(args, "confirm", None)
+    if confirm is None or confirm == stop_preview.confirm_value(command, undo, values, paths, repo_dir):
+        return None
+    return ("confirm_mismatch: 見せたときから中身が変わったか、確認の値が違うので、何もしていません"
+            "（本文・予定・状態・引数・原稿の並びのどれか）。"
+            f"通すには thth {command} を同じ引数と --dry-run で打ち直し、出た値を --confirm に付けてください")
 
 
 def cmd_revoke(args) -> int:
@@ -2255,6 +2323,12 @@ def cmd_revoke(args) -> int:
         print(str(e), file=sys.stderr)
         return 2
     revoked_at = jst.iso()
+    stop_values = {"reason": args.reason or None, "only_account": account}
+    gate = _stop_gate(args, "revoke", False, stop_values, by_repo, paths, refused,
+                      lambda p, r: _revoke_one(p, r, account=account, revoked_by=revoked_by, revoked_at=revoked_at,
+                                               reason=args.reason, dry=True))
+    if gate is not None:
+        return gate
 
     revoked = []  # (path, repo)
     for repo_dir in sorted(by_repo):
@@ -2281,6 +2355,10 @@ def cmd_revoke(args) -> int:
             if not synced:
                 refused += [(p, f"repo を同期できないので取り消しません（いまの状態が判りません）: {sync_err}")
                             for p in repo_paths]
+                continue
+            mismatch = _stop_confirmed(args, "revoke", False, stop_values, paths, repo_dir)
+            if mismatch:
+                refused += [(p, mismatch) for p in repo_paths]
                 continue
             done_here = []
             for path in repo_paths:
@@ -2506,7 +2584,8 @@ def cmd_approvals(args) -> int:
     return 0
 
 
-def _withdraw_one(path: str, repo_dir: str, *, account, by: str, at: str, reason, undo: bool) -> str | None:
+def _withdraw_one(path: str, repo_dir: str, *, account, by: str, at: str, reason, undo: bool,
+                  dry: bool = False) -> str | None:
     """1 本を閉じる（`undo` なら閉じたのを戻す）。**repo のロックの中・同期のあとで呼ぶ**。断るなら理由。
 
     **記録先は VM の承認の台帳（`state/<account>/approvals.json`・state `withdrawn`）。repo には書かない。**
@@ -2563,6 +2642,8 @@ def _withdraw_one(path: str, repo_dir: str, *, account, by: str, at: str, reason
             return f"閉じられるのは draft だけです（status: {fm.get('status')}）: {path}"
         change = {"state": approval_ledger.WITHDRAWN,
                   "fields": {"withdrawn_at": at, "withdrawn_by": by, "withdrawn_reason": reason or ""}}
+    if dry:
+        return None
     try:
         approval_ledger.record([{"account": fm.get("account"), "file": key, "via": "cli",
                                  "repo": repo_dir, **change}])
@@ -2628,6 +2709,12 @@ def cmd_withdraw(args) -> int:
             continue
         by_repo.setdefault(os.path.realpath(repo_dir), []).append(path)
     at = jst.iso()
+    stop_values = {"reason": args.reason or None, "only_account": account}
+    gate = _stop_gate(args, "withdraw", undo, stop_values, by_repo, paths, refused,
+                      lambda p, r: _withdraw_one(p, r, account=account, by=by, at=at, reason=args.reason, undo=undo,
+                                                 dry=True))
+    if gate is not None:
+        return gate
     done = []
     for repo_dir in sorted(by_repo):
         repo_paths = by_repo[repo_dir]
@@ -2644,6 +2731,10 @@ def cmd_withdraw(args) -> int:
             if not synced:
                 refused += [(p, f"repo を同期できないので記録しません（いまの状態が判りません）: {sync_err}")
                             for p in repo_paths]
+                continue
+            mismatch = _stop_confirmed(args, "withdraw", undo, stop_values, paths, repo_dir)
+            if mismatch:
+                refused += [(p, mismatch) for p in repo_paths]
                 continue
             for path in repo_paths:
                 problem = _withdraw_one(path, repo_dir, account=account, by=by, at=at,
@@ -2676,7 +2767,8 @@ def cmd_withdraw(args) -> int:
     return 1 if refused else 0
 
 
-def _hold_one(path: str, repo_dir: str, *, account, by: str, at: str, until, reason, undo: bool):
+def _hold_one(path: str, repo_dir: str, *, account, by: str, at: str, until, reason, undo: bool,
+              dry: bool = False):
     """1 本を止める（`undo` なら止めを外す）。**repo のロックの中・同期のあとで呼ぶ**。
 
     `(断りの文 or None, 前の止めの行 or None)` を返す。記録先は VM の止めの台帳（`state/<account>/holds.json`・
@@ -2725,7 +2817,8 @@ def _hold_one(path: str, repo_dir: str, *, account, by: str, at: str, until, rea
         return f"repo の中の原稿ではないので止められません: {path}", None
     if undo:
         try:
-            old = approval_ledger.release_hold(name, key)
+            old = (approval_ledger.load_holds(name).get(key) if dry
+                   else approval_ledger.release_hold(name, key))
         except (approval_ledger.LedgerError, ValueError) as exc:
             return f"台帳に書けませんでした: {exc}", None
         if old is None:
@@ -2755,6 +2848,8 @@ def _hold_one(path: str, repo_dir: str, *, account, by: str, at: str, until, rea
     problem = _status_problem(fm, any_posted)
     if problem:
         return problem, None
+    if dry:
+        return None, None
 
     def _still_draft():
         # 承認の台帳のロックの中で読み直す（読んでから書くまでに承認・閉じるが入ったら断る）。
@@ -2910,6 +3005,12 @@ def cmd_hold(args) -> int:
             continue
         by_repo.setdefault(os.path.realpath(repo_dir), []).append(path)
     at = jst.iso()
+    stop_values = {"reason": reason, "until": until, "only_account": account}
+    gate = _stop_gate(args, "hold", undo, stop_values, by_repo, paths, refused,
+                      lambda p, r: _hold_one(p, r, account=account, by=by, at=at, until=until, reason=reason, undo=undo,
+                                             dry=True)[0])
+    if gate is not None:
+        return gate
     done = []
     previous = {}
     for repo_dir in sorted(by_repo):
@@ -2927,6 +3028,10 @@ def cmd_hold(args) -> int:
                 refused += [(p, f"repo を同期できないので記録しません（いまの状態が判りません）: {sync_err}。"
                                 "通すには thth doctor で repo の様子を見て、直ってから打ち直してください")
                             for p in repo_paths]
+                continue
+            mismatch = _stop_confirmed(args, "hold", undo, stop_values, paths, repo_dir)
+            if mismatch:
+                refused += [(p, mismatch) for p in repo_paths]
                 continue
             for path in repo_paths:
                 problem, old = _hold_one(path, repo_dir, account=account, by=by, at=at,
@@ -4450,6 +4555,9 @@ def _schedule_unapproved(args, window: str) -> int:
     held = sum(len(cell.get("held_rows") or []) for cell in cells.values() if "cannot_say" not in cell)
     if args.json:
         _print_json(rows)
+        if held and os.environ.get("THTH_PASS_NOTES"):
+            # 通り道（`server_passthrough`）だけ: 「0 件」を全部 0 と読まれないように（stdout の形は変えない）。
+            print(f"ほかに thth hold で止めている下書きが {held} 本あります（この一覧には数えていません）", file=sys.stderr)
         return 0
     held_note = f"。thth hold で止めている {held} 本は数えていません" if held else ""
     if not rows:
@@ -5818,6 +5926,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_revoke.add_argument("--by", default=None, help="誰が止めたか（記録に残す）")
     p_revoke.add_argument("--json", action="store_true")
     p_revoke.add_argument("--wait", type=lock_mod.wait_seconds, default=0, help="ロックを待つ秒数（既定 0）")
+    p_revoke.add_argument("--dry-run", dest="dry_run", action="store_true",
+                        help="何も書かずに、対象の本文・宛先・出る時刻・何が起きるかと確認の値を出す")
+    p_revoke.add_argument("--confirm", default=None, metavar="値",
+                        help="--dry-run が出した値。見せた中身から変わっていれば 1 本も書かずに断る")
     p_revoke.set_defaults(func=cmd_revoke)
 
     p_withdraw = sub.add_parser(
@@ -5831,6 +5943,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_withdraw.add_argument("--undo", action="store_true", help="閉じたのを閉じる前に戻す")
     p_withdraw.add_argument("--json", action="store_true")
     p_withdraw.add_argument("--wait", type=lock_mod.wait_seconds, default=0, help="ロックを待つ秒数（既定 0）")
+    p_withdraw.add_argument("--dry-run", dest="dry_run", action="store_true",
+                        help="何も書かずに、対象の本文・宛先・出る時刻・何が起きるかと確認の値を出す")
+    p_withdraw.add_argument("--confirm", default=None, metavar="値",
+                        help="--dry-run が出した値。見せた中身から変わっていれば 1 本も書かずに断る")
     p_withdraw.set_defaults(func=cmd_withdraw)
 
     p_hold = sub.add_parser(
@@ -5846,6 +5962,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_hold.add_argument("--undo", action="store_true", help="止めたのを止める前に戻す")
     p_hold.add_argument("--json", action="store_true")
     p_hold.add_argument("--wait", type=lock_mod.wait_seconds, default=0, help="ロックを待つ秒数（既定 0）")
+    p_hold.add_argument("--dry-run", dest="dry_run", action="store_true",
+                        help="何も書かずに、対象の本文・宛先・出る時刻・何が起きるかと確認の値を出す")
+    p_hold.add_argument("--confirm", default=None, metavar="値",
+                        help="--dry-run が出した値。見せた中身から変わっていれば 1 本も書かずに断る")
     p_hold.set_defaults(func=cmd_hold)
 
     p_posts = sub.add_parser(

@@ -59,7 +59,7 @@ def test_画面と行動が指す道具は実在する():
                 assert action["calls"] in _remote_tool_names(), (screen["id"], action["id"])
                 continue
             assert action["calls"] in names or action["calls"].startswith("thth_ui_"), (screen["id"], action["id"])
-        for tool in screen.get("remote_tools", []):
+        for tool in screen.get("remote_tools", []) + screen.get("remote_tools_off", []):
             assert tool in _remote_tool_names(), (screen["id"], tool)
 
 
