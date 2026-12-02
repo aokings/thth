@@ -57,8 +57,9 @@ TOP_WS = frozenset({
 STATE_COMMON = frozenset({"_admin", "_webhook", "_meta", "_media", "_app.lock", "worker.json", "approval-worker.json",
                           "_tick", "_wake", "_wake_bad"})
 STATE_WS_UNDERSCORE = frozenset({"_plaza", "_plaza_reads", "_map", "_invites", "_leave", "_auth", "_repos", "_reports"})
-# private/ の中で括りへ移す物（レーンの鍵の表は括りごと・thth/lane_keys.py）。
-PRIVATE_WS = frozenset({"lane-keys.json"})
+# private/ の中で括りへ移す物（レーンの鍵の表は括りごと・thth/lane_keys.py。鍵の媒体の控えはその隣・thth/lane_media.py。
+# 控えを残すと、移したあと main の媒体付きの鍵が全部 part_medium_unbound になる・監査 6.1.0 の軽い 4）。
+PRIVATE_WS = frozenset({"lane-keys.json", "lane-media.json"})
 # 道を書いた台帳の置き場（JSON）。
 LEDGER_DIRS = ("accounts", "adaccounts", "principals", "registers", "stores", "waba")
 FREE_MIN = 64 * 1024 * 1024

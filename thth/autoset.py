@@ -637,20 +637,28 @@ def _lock_path(account: str) -> str:
     return os.path.join(accounts.state_dir_for(account), LOCK)
 
 
+# 置き切れない見込み（`autoset_tight`）を初めて見た時刻（束 → 時刻・監査 6.2.0 の軽い 6）。口座の回が `note_tight` で
+# 書き、board の stuck の `since` が読む（読むたびの今にしない）。見込みが消えた束は落とす。
+TIGHT_KEY = "tight"
+
+
 def load(account: str) -> dict:
-    """`{"items": {鍵: 行}, "log": [...]}`。無い・読めない・版が違えば空（置いていない扱い）。"""
+    """`{"items": {鍵: 行}, "log": [...], "tight": {束: 時刻}}`。無い・読めない・版が違えば空（置いていない扱い）。"""
     try:
         with open(path_for(account), encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return {"items": {}, "log": []}
+        return {"items": {}, "log": [], TIGHT_KEY: {}}
     except Exception:  # noqa: BLE001 — 口座の名前が読めないなど（置いていない扱い）
-        return {"items": {}, "log": []}
+        return {"items": {}, "log": [], TIGHT_KEY: {}}
     if not isinstance(data, dict) or data.get("v") != VERSION or not isinstance(data.get("items"), dict):
-        return {"items": {}, "log": []}
+        return {"items": {}, "log": [], TIGHT_KEY: {}}
     items = {str(k): dict(v) for k, v in data["items"].items() if isinstance(v, dict)}
     log = [row for row in data.get("log") or [] if isinstance(row, dict)]
-    return {"items": items, "log": log}
+    tight = data.get(TIGHT_KEY)
+    tight = ({str(k): v for k, v in tight.items() if isinstance(v, str) and jst.parse(v) is not None}
+             if isinstance(tight, dict) else {})
+    return {"items": items, "log": log, TIGHT_KEY: tight}
 
 
 @contextlib.contextmanager
@@ -672,6 +680,8 @@ def _save(account: str, data: dict) -> None:
     temp = f"{target}.{uuid.uuid4().hex}.tmp"
     body = {"v": VERSION, "items": {k: data["items"][k] for k in sorted(data["items"])},
             "log": data.get("log", [])[-LOG_MAX:]}
+    if data.get(TIGHT_KEY):
+        body[TIGHT_KEY] = {k: data[TIGHT_KEY][k] for k in sorted(data[TIGHT_KEY])}
     try:
         with open(temp, "w", encoding="utf-8") as f:
             json.dump(body, f, ensure_ascii=False, indent=1)
@@ -980,10 +990,25 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
 
 # ---------------------------------------------------------------- 承認の 1 段目の見込み
 
-def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now) -> dict:
+def projected_rows(prepared_items: list, view: dict) -> dict:
+    """見込みの時刻を、置いた控えの行の形（`_context` の `extra_rows`）にする。同じ承認の次の束の見込みが、前の束の
+    見込みを避けるために使う（監査 6.2.0 の軽い 8・確定の maintain は束を名の順に置き、前の束の行を避ける）。"""
+    from . import queuefile
+    out = {}
+    for path, item_fm in prepared_items:
+        at = (view.get("times") or {}).get(os.path.basename(path))
+        if not at:
+            continue
+        out[key_of(path) or path] = {"placed_at": at, "overflow": False,
+                                     "reply": queuefile.reply_to_file_of(item_fm) is not None}
+    return out
+
+
+def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now, extra_rows=None) -> dict:
     """1 段目に見せる見込み（日ごとの本数・原稿ごとの見込みの時刻）と、置き切れないときの断り。
 
     `prepared_items` は `(path, front_matter)` の並び（同じ束）。今の控えの置いたままの分は避ける。
+    `extra_rows` は同じ承認の先の束の見込み（`projected_rows`）。それも置いたままの分として避ける。
     返り値 `{"bundle", "from", "by", "count", "per_day", "times", "lower", "upper", "mean", "problem", "fix_by",
     "better_by", "text"}`。`problem` が None でなければ 1 本も承認しない。"""
     now = jst.to_jst(now)
@@ -995,7 +1020,7 @@ def preview(prepared_items: list, *, account: str, account_cfg: dict, files, now
     start = max(now, begin) if begin is not None else now
     data = load(account)
     keys = {key_of(path) for path, _fm in prepared_items}
-    occupied, day_counts = _context(files, account, account_cfg, now, data, exclude=keys)
+    occupied, day_counts = _context(files, account, account_cfg, now, data, exclude=keys, extra_rows=extra_rows)
     items = []
     for path, item_fm in prepared_items:
         from . import queuefile
@@ -1214,11 +1239,52 @@ def _names(rows, key="file") -> str:
     return "・".join(names[:3]) + (f" ほか {len(names) - 3} 本" if len(names) > 3 else "")
 
 
+def _passed_since(passed, account_cfg, now) -> str:
+    """過ぎた知らせの `since`: いちばん早い出し切りの時刻（読むたびに動かない）。読めなければ今。"""
+    times = []
+    for row in passed:
+        try:
+            times.append(deadline_for(_day(row["by"]), account_cfg))
+        except (TypeError, ValueError, SpecError):
+            continue
+    return jst.iso(min(times) if times else jst.to_jst(now))
+
+
+def _tight_since(account: str, tight: list, now) -> str:
+    """見込みの知らせの `since`: 口座の回が控えた「初めて見た時刻」。控えがまだ無ければ、置き切れなかった行を
+    置いた時刻（`placed_on`）。どちらも無いとき（口座の回より先に board が見た）だけ今。"""
+    data = load(account)
+    seen = [data[TIGHT_KEY][row["bundle"]] for row in tight if row["bundle"] in data[TIGHT_KEY]]
+    if not seen:
+        names = {name for row in tight for name in row["files"]}
+        seen = [row["placed_on"] for row in data["items"].values()
+                if row.get("overflow") and row.get("file") in names and isinstance(row.get("placed_on"), str)
+                and jst.parse(row["placed_on"]) is not None]
+    if not seen:
+        return jst.iso(jst.to_jst(now))
+    return jst.iso(min(jst.parse(at) for at in seen))
+
+
+def note_tight(account: str, account_cfg: dict, files, *, now) -> None:
+    """口座の回が置いたあとに呼ぶ: 置き切れない見込みの束を初めて見た時刻を控える（消えた束は落とす）。"""
+    if account_problem(account_cfg) is not None:
+        return
+    now = jst.to_jst(now)
+    bundles_now = sorted({row["bundle"] for row in tight_view(account, account_cfg, files, now=now)})
+    with _locked(account):
+        data = load(account)
+        old = data[TIGHT_KEY]
+        new = {bid: old.get(bid) or jst.iso(now) for bid in bundles_now}
+        if new != old:
+            data[TIGHT_KEY] = new
+            _save(account, data)
+
+
 def stuck_row(account: str, account_cfg: dict, files, *, now) -> dict | None:
     """board の `stuck`（`level: yellow`・止まりではない・口座は止めない）。過ぎた分が先、無ければ置き切れない見込み。"""
     passed = passed_view(account, account_cfg, files, now=now)
     if passed:
-        return {"code": DEADLINE_PASSED, "since": jst.iso(jst.to_jst(now)),
+        return {"code": DEADLINE_PASSED, "since": _passed_since(passed, account_cfg, now),
                 "what": (f"出し切り日を過ぎたオートセットの原稿 {len(passed)} 本を出していません（{_names(passed)}・"
                          f"出し切り日 {passed[0]['by']}）。承認は「その日まで」なので、過ぎた分は出しません"),
                 "fix": ("延ばすなら原稿の publish_by を先の日付に書き換えて thth approve で承認し直す。"
@@ -1228,7 +1294,7 @@ def stuck_row(account: str, account_cfg: dict, files, *, now) -> dict | None:
     tight = tight_view(account, account_cfg, files, now=now)
     if tight:
         n = sum(row["n"] for row in tight)
-        return {"code": TIGHT, "since": jst.iso(jst.to_jst(now)),
+        return {"code": TIGHT, "since": _tight_since(account, tight, now),
                 "what": (f"オートセットの {n} 本が出し切り日 {tight[0]['by']} までに置き切れない見込みです"
                          f"（{'・'.join(tight[0]['files'][:3])}{' ほか' if n > 3 else ''}）。口座の止まり・関門・夜で"
                          "置ける時間が減りました"),

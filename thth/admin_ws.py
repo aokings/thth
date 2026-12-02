@@ -112,7 +112,7 @@ def _target_workspace(target, path) -> str | None:
     if isinstance(projects, list) and projects and all(isinstance(x, str) and accounts.name_is_safe(x) for x in projects):
         found = {of_project(x) for x in projects}
         if len(found) > 1:
-            raise accounts.WorkspaceError("projects_in_two_workspaces")
+            raise accounts.WorkspaceError("project_in_two_workspaces")
         return found.pop()
     for attr, probe in LOCATORS:
         value = getattr(target, attr, None)
@@ -122,13 +122,25 @@ def _target_workspace(target, path) -> str | None:
 
 
 def _call(func, args, kwargs, path):
-    with across():
-        if named() is None:
-            ws = _target_workspace(args[0] if args else None, path)
-            if ws is not None:
-                with accounts.use_workspace(ws):
-                    return func(*args, **kwargs)
-        return func(*args, **kwargs)
+    try:
+        with across():
+            if named() is None:
+                ws = _target_workspace(args[0] if args else None, path)
+                if ws is not None:
+                    with accounts.use_workspace(ws):
+                        return func(*args, **kwargs)
+            return func(*args, **kwargs)
+    except accounts.WorkspaceError as exc:
+        # 監査 6.1.0 の軽い 7: 同じ名の口座・project が 2 つの括りにあると、括りを選べずに止まる。traceback でなく
+        # 目録の断り（なぜ・通る直し方・より良く）で rc 2 にする（どちらの括りにも入っていない）。
+        import sys
+        from . import refusal, refusal_catalog
+        code = str(exc)
+        if refusal_catalog.get(code) is None:
+            print(f"{code}（括りを選べませんでした。何もしていません。thth admin ws list で今の姿を確かめてください）",
+                  file=sys.stderr)
+            return 2
+        return refusal.emit(args[0] if args else None, code)
 
 
 def wrap_parser(parser, path=()) -> None:

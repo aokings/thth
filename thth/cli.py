@@ -752,15 +752,20 @@ def _autoset_previews(prepared: list, synced_sha) -> list:
     足す。見込みは書かない（置くのは確定のとき）。"""
     from . import autoset as autoset_mod
     problems = []
+    # 監査 6.2.0 の軽い 8: 1 回の承認に同じ口座の束が 2 つ以上あれば、あとの束の見込みは先の束の見込みを避ける
+    # （確定の maintain も束を名の順に置き、先に置いた束の行を避ける。並びは同じ (口座, 束) の順）。
+    earlier: dict = {}
     for (account, _bid), members in sorted(_autoset_groups(prepared).items()):
+        pairs = [(one["path"], fm) for one, fm in members]
         try:
             cfg = accounts_mod.load_account(account)
             files = core.list_queue_files(cfg, tree_sha=synced_sha)
-            view = autoset_mod.preview([(one["path"], fm) for one, fm in members], account=account,
-                                       account_cfg=cfg, files=files, now=jst.now_jst())
+            view = autoset_mod.preview(pairs, account=account, account_cfg=cfg, files=files, now=jst.now_jst(),
+                                       extra_rows=earlier.get(account))
         except (accounts_mod.AccountError, ValueError, OSError) as exc:
             problems.append(f"{members[0][0]['path']}: オートセットの見込みを作れません（{exc}）")
             continue
+        earlier.setdefault(account, {}).update(autoset_mod.projected_rows(pairs, view))
         for one, _fm in members:
             one["autoset_view"] = view
             one["autoset_projected"] = view["times"].get(os.path.basename(one["path"]))

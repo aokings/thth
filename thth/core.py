@@ -1037,6 +1037,9 @@ def _throw_locked(account_name, account_cfg, state_dir, run_id, *,
                           if has_autoset else []):
                 log(f"オートセット: {event['bundle']} の {event['n']} 本を置きました（{event['why']}・"
                     f"置き直し {event['moved']} 本・置き切れない {event['overflow']} 本）")
+            if has_autoset:
+                # 監査 6.2.0 の軽い 6: 置き切れない見込みを初めて見た時刻を控える（board の stuck の since）。
+                autoset_mod.note_tight(account_name, account_cfg, prefetched, now=now)
         except Exception as exc:  # noqa: BLE001
             log(f"オートセットの置き方に失敗しました（{exc.__class__.__name__}）。次の回でもう一度置きます")
     max_per_run = account_cfg.get("max_per_run", 1)

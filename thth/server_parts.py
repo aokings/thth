@@ -102,6 +102,15 @@ def environment(context, medium: str, part: Part, carry: dict, base=None) -> dic
     return env
 
 
+def _workspace_of_medium(medium: str):
+    """対応表（VM の `workspaces.json`）でのその媒体の括り。表が読めなければ None（どの括りでもない・閉じる側）。"""
+    from . import activity
+    try:
+        return activity._workspaces_map().workspace_of(medium)
+    except ValueError:
+        return None
+
+
 def execute(context, request) -> dict:
     """`{"operation": "part_command", "account": …, "part": "hub", "argv": [...], "carry": {...}}` を VM の部品で打つ。"""
     from . import lane_media, server_passthrough
@@ -119,6 +128,10 @@ def execute(context, request) -> dict:
     if found is None or found["lane"] != context.lane or found["workspace"] != context.workspace:
         raise ReportServiceError("part_medium_unbound")
     medium = found["medium"]
+    # 監査 6.1.0 の軽い 3: 媒体と括りの照らしは鍵を出す時だけでなく、打つたびに対応表で引き直す（鍵は 365 日生きる。
+    # 媒体を別の括りへ移したあと、前の括りの鍵でその媒体として hub を打たせない）。表が読めなければ閉じる側。
+    if _workspace_of_medium(medium) != context.workspace:
+        raise ReportServiceError("part_medium_unbound")
     entry = os.environ.get(part.bin_env) or part.default_bin
     try:
         proc = subprocess.run([entry, *argv], capture_output=True, text=True, timeout=TIMEOUT,

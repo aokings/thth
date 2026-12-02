@@ -279,13 +279,26 @@ function cardFrom(d){var command=typeof d.command==='string'?d.command:null;
     return x&&typeof x.rel==='string'&&FILE.test(x.rel)?Object.assign({},x,{file:x.rel}):x;}).filter(function(x){return x&&typeof x.file==='string'&&FILE.test(x.file);}):[];
   if(!account||!files.length)return null;
   // 2 段目の引数は 1 段目と同じにする（Worker が引数の hash で結ぶ）。画面が聞いた 1 段目なら、その引数をそのまま使う。
-  var args=state.asked&&state.asked.command===command?state.asked.args:{account:account,files:files.map(function(x){return x.file;})};
+  var asked=!!(state.asked&&state.asked.command===command);
+  var args=asked?state.asked.args:{account:account,files:files.map(function(x){return x.file;})};
   if(command!=='approve'){['reason','until','undo'].forEach(function(k){if(present(d[k]))args[k]=d[k];});}
   var gate=command==='approve'&&d.gate_required===true;
   var autoset=Array.isArray(d.autoset)?d.autoset.filter(function(a){return a&&typeof a.text==='string'&&a.text;}):[];
-  return {command:command,account:account,files:files,confirm:d.confirm,args:args,gate:gate,
+  return {command:command,account:account,files:files,confirm:d.confirm,args:args,gate:gate,asked:asked,
           autosetText:autoset.length?autoset[0].text+(autoset.length>1?'（ほかに '+(autoset.length-1)+' 束）':''):null,
           gateNote:typeof d.gate_note==='string'?d.gate_note:null,ready:!gate};
+}
+
+// 2 段目が confirm_required で断られたとき（監査 6.2.0 の軽い 10）。1 段目を AI が呼んだカードは、AI の引数（files の
+// 並び・wait）が画面には分からないので、画面の 2 段目の引数と hash が合わないことがある。出ない側のまま、なぜ・
+// 通る直し方・より良くを言う。画面が聞いた 1 段目なら、合わないのは 10 分を過ぎたときだけ。
+function secondRefusal(d,card){if(!card||d.error!=='confirm_required')return null;
+  var tool='thth_'+card.command,names=card.args.files.join('・');
+  if(card.asked)return '確定できませんでした。何もしていません。なぜ: 1 段目を聞いてから 10 分を過ぎたので、確定の控えが切れました。'+
+    '通る直し方: 一覧の原稿の釦をもう一度押して、中身を読んでから確定してください。より良くするには: 中身を読み終えたら続けて押すと、1 回で確定できます。';
+  return '確定できませんでした。何もしていません。なぜ: このカードの 1 段目は AI が呼んだもので、原稿の並びか wait の有無が画面の確定と違うと結べません（または 10 分を過ぎました）。'+
+    '通る直し方: 一覧の原稿の釦を画面で押し直すか、AI に「'+tool+' を account '+card.account+' と files（'+names+' の順）だけで、confirm と wait を付けずにもう一度呼んで」と頼んでください。'+
+    'より良くするには: 承認は画面の一覧から始めると、画面が 1 段目から聞くので 1 回で確定できます。';
 }
 
 function stamp(command){var s=document.getElementById('stamp');
@@ -303,6 +316,8 @@ window.ththRender=function(result){var sc=result&&result.structuredContent;
   if(typeof d.error==='string'){
     document.getElementById('stamp').hidden=true;
     if(d.error==='writes_not_allowed'){state.readOnly=true;state.card=null;}
+    var again=state.last&&state.last.stage===2?secondRefusal(d,state.card):null;
+    if(again){state.card=null;state.asked=null;state.last=null;say(again);draw();return;}
     say('THTH の断り: '+d.error+(typeof d.next==='string'?'。'+d.next:''));
     draw();return;
   }
