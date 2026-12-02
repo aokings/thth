@@ -74,6 +74,7 @@ NO_BETTER_LIMITS = {
     "6.1.1": {"internal": 196, "terminal": 13},
     "6.1.2": {"internal": 196, "terminal": 13},
     "6.2.0": {"internal": 196, "terminal": 13},
+    "6.3.0": {"internal": 196, "terminal": 13},
 }
 # 目録の項目の数の下限（消すときは項目を残して retired を立てる）。
 CATALOG_FLOOR = 750
