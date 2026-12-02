@@ -121,3 +121,77 @@ def test_予約の一覧の小さな形は承認に要るpathを残す():
     from thth import remote_reads
     rows = [{"account": "a", "file": "a.md", "path": REL, "status": "draft", "publish_at": "2026-12-01T19:00:00+09:00"}]
     assert remote_reads.compact(rows, "schedule")["items"][0]["path"] == REL
+
+
+# ---- 画面を node で動かす（監査 6.1.1 の軽い 9） ----
+
+_DOM = r"""
+const els={},calls=[],timers=[];
+function node(){return {children:[],style:{},hidden:true,disabled:false,textContent:'',className:'',on:{},
+  get firstChild(){return this.children[0]},removeChild(n){this.children=this.children.filter(x=>x!==n)},
+  append(...n){this.children.push(...n)},appendChild(n){this.children.push(n)},addEventListener(k,f){this.on[k]=f},
+  scrollWidth:1,getBoundingClientRect(){return {height:1}}}}
+globalThis.window=globalThis;window.addEventListener=()=>{};window.parent={postMessage(){}};
+globalThis.document={getElementById:k=>els[k]||(els[k]=node()),createElement:node,body:node(),documentElement:node()};
+globalThis.setTimeout=f=>timers.push(f);
+"""
+_AFTER = r"""
+ththBridge.call=(name,args)=>{calls.push(name);return new Promise(()=>{})};
+const wrap=(output,more)=>({structuredContent:{command:'approve',workspace:'main',rc:0,output,...more}});
+const rid=c=>c.repeat(43)+'~main',pend=c=>({structuredContent:{status:'pending',request_id:rid(c)}});
+const CARD={status:'confirm_required',command:'approve',account:'acc',confirm:'a'.repeat(16),files:[{file:'q/a.md',text:'本文'}]};
+const LEDGER={report_type:'approvals',account:'acc',items:[],holds:[]};
+const msg=()=>els.message.textContent,btn=()=>els.confirm,press=k=>els[k].on.click();
+"""
+
+
+def _run_screen(body):
+    import shutil
+    import subprocess
+
+    import pytest
+    exe = shutil.which("node")
+    if exe is None:
+        pytest.skip("node が無い")
+    script = re.search(r"<script>(.*?)</script>", _html(), re.S).group(1)
+    got = subprocess.run([exe, "-e", _DOM + script + _AFTER + "const A=require('assert');" + body],
+                         capture_output=True, text=True, timeout=30)
+    assert got.returncode == 0, got.stderr
+
+
+def test_待ちの回数は頼みごとに数え前の頼みを持ち越さない():
+    _run_screen("""
+for(let i=0;i<6;i++)ththRender(pend('a'));
+A.equal(timers.length,6);ththRender(pend('a'));
+A.equal(timers.length,6);A.match(msg(),/答えがまだ来ません/);
+ththRender(pend('b'));A.equal(timers.length,7);A.match(msg(),/待っています/);
+""")
+
+
+def test_確定を送ったあとは一覧が読み直されても釦が押せない():
+    _run_screen("""
+ththRender(wrap(LEDGER));ththRender(wrap(CARD));A.equal(btn().disabled,false);
+press('confirm');ththRender(pend('a'));ththRender(wrap(LEDGER));
+A.equal(btn().disabled,true);press('confirm');
+A.equal(calls.filter(c=>c==='thth_approve').length,1);
+first('approve','acc','q/b.md');A.equal(calls.filter(c=>c==='thth_approve').length,1);
+press('cancel');A.doesNotMatch(msg(),/何もしていません/);
+""")
+
+
+def test_2段目の答えが来ないときは済んだか分からないと言う():
+    _run_screen("""
+ththRender(wrap(LEDGER));ththRender(wrap(CARD));press('confirm');
+for(let i=0;i<7;i++)ththRender(pend('a'));
+A.match(msg(),/確定を送りましたが/);A.equal(btn().disabled,true);
+ththRender({isError:true,structuredContent:{error:'not_found'}});A.match(msg(),/確定を送りましたが/);
+""")
+
+
+def test_2段目の断りは理由を出しカードを閉じる():
+    _run_screen("""
+for(const [out,more,want] of [['',{stderr:'本文が変わった'},/本文が変わった/],[{refused:[{file:'q/a.md',reason:'型が違う'}]},{},/q\\/a.md: 型が違う/],[{},{},/理由は返りませんでした/]]){
+ththRender(wrap(LEDGER));ththRender(wrap(CARD));press('confirm');
+ththRender({isError:true,...wrap(out,{rc:1,...more})});
+A.match(msg(),want);A.equal(els.card.hidden,true);}
+""")

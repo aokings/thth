@@ -113,20 +113,20 @@ function data(result){var sc=result && result.structuredContent && typeof result
   return sc;
 }
 
-var REQUEST_ID=/^[A-Za-z0-9_-]{43}~[a-z][a-z0-9-]{0,31}$/,waits=0;
+var REQUEST_ID=/^[A-Za-z0-9_-]{43}~[a-z][a-z0-9-]{0,31}$/,waits=Object.create(null);  // 待ちの回数は頼み（request_id）ごとに数える
 function waitFor(sc){var message=document.getElementById('message'),dots=document.getElementById('dots');
   remote=true;
-  if(!REQUEST_ID.test(sc.request_id)||waits>=6){dots.hidden=true;
-    message.textContent='答えがまだ来ません。少し置いてから、もう一度頼んでください。';
+  if(!REQUEST_ID.test(sc.request_id)||(waits[sc.request_id]||0)>=6){dots.hidden=true;
+    message.textContent=sent()?UNKNOWN:'答えがまだ来ません。少し置いてから、もう一度頼んでください。';
     return;
   }
-  waits++;
+  waits[sc.request_id]=(waits[sc.request_id]||0)+1;
   dots.hidden=false;
   message.textContent='THTH のサーバーの答えを待っています。';
   var sec=Math.min(Math.max(Number(sc.retry_after_seconds)||20,5),60);
   setTimeout(function(){ththBridge.call('thth_result',{request_id:sc.request_id}).then(function(r){window.ththRender(r||{});
     },function(){dots.hidden=true;
-      message.textContent='答えを取り出せませんでした。';
+      message.textContent=sent()?UNKNOWN:'答えを取り出せませんでした。';
     });
   },sec*1000);
 }
@@ -137,12 +137,18 @@ var REASON={hold:'画面から止めた',revoke:'画面から取り消した',wi
 var LABEL={approve:'承認した',hold:'止めた',revoke:'取り消した',withdraw:'閉じた'};
 var state={account:null,requireGate:null,ledger:null,drafts:null,readOnly:false,card:null,last:null,asked:null};
 
+// 確定を送ったカード。送った後は、答えが来るまで（来なくても）同じ釦を二度押させない。確定の控えは 1 回で使い切る。
+var UNKNOWN='確定を送りましたが、答えがまだ届いていません。済んだかどうかは、承認の台帳を読み直して確かめてください。';
+function sent(){return !!(state.card&&state.card.sent);
+}
+
 function holdUntil(){var t=new Date(Date.now()+7*864e5);
   return t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
 }
 
 // 1 段目を呼ぶ（何も書かない）。答えが確定のカードになる。
-function first(command,account,file){if(state.readOnly||!ACCOUNT.test(account)||!FILE.test(file))return;
+function first(command,account,file){if(sent()){say(UNKNOWN);return;}
+  if(state.readOnly||!ACCOUNT.test(account)||!FILE.test(file))return;
   var args={account:account,files:[file]};
   if(command==='hold'){args.until=holdUntil();args.reason=REASON.hold;}
   if(command==='revoke'||command==='withdraw')args.reason=REASON[command];
@@ -154,12 +160,13 @@ function first(command,account,file){if(state.readOnly||!ACCOUNT.test(account)||
 
 // 2 段目: 1 段目と同じ引数に、1 段目が返した確認の値を付ける（値は写すだけ・画面で作らない）。
 function second(){var card=state.card;
-  if(!card||!card.ready||state.readOnly)return;
+  if(!card||!card.ready||card.sent||state.readOnly)return;
+  card.sent=true;
   var args=Object.assign({},card.args,{confirm:card.confirm});
   state.last={stage:2,command:card.command};
   document.getElementById('confirm').disabled=true;
   say('確定しています。');
-  ththBridge.call('thth_'+card.command,args).then(function(r){window.ththRender(r||{});},function(){say('確定の呼び出しに失敗しました。');});
+  ththBridge.call('thth_'+card.command,args).then(function(r){window.ththRender(r||{});},function(){say(UNKNOWN);});
 }
 
 function say(text){document.getElementById('message').textContent=text||'';
@@ -258,7 +265,7 @@ function drawCard(){var card=state.card,box=document.getElementById('card'),f=do
   gate.hidden=!card.gate;
   gate.textContent=card.gate?gateLine()+(card.gateNote?'（THTH: '+card.gateNote+'）':''):'';
   var b=document.getElementById('confirm');
-  b.disabled=!card.ready||state.readOnly;
+  b.disabled=!card.ready||!!card.sent||state.readOnly;
   b.textContent={approve:'この中身で承認',hold:'止める',revoke:'取り消す',withdraw:'閉じる'}[card.command]||'確定';
 }
 
@@ -301,6 +308,15 @@ function secondRefusal(d,card){if(!card||d.error!=='confirm_required')return nul
     'より良くするには: 承認は画面の一覧から始めると、画面が 1 段目から聞くので 1 回で確定できます。';
 }
 
+// 断りの理由: JSON の reason・refused、無ければ CLI の断りの文（stderr か文字の出力）。
+function reasonOf(sc,d){var out=[];
+  if(typeof d.reason==='string')out.push(d.reason);
+  (Array.isArray(d.refused)?d.refused:[]).forEach(function(x){if(x&&typeof x.reason==='string')out.push((typeof x.file==='string'?x.file+': ':'')+x.reason);});
+  if(!out.length&&sc)[sc.stderr,sc.output].forEach(function(t){if(!out.length&&typeof t==='string'&&t.trim())out.push(t.trim());});
+  var text=out.join('。');
+  return text.length>1200?text.slice(0,1200)+'…':text;
+}
+
 function stamp(command){var s=document.getElementById('stamp');
   document.getElementById('stamp-title').textContent=LABEL[command]||'済んだ';
   s.hidden=false;
@@ -318,6 +334,8 @@ window.ththRender=function(result){var sc=result&&result.structuredContent;
     if(d.error==='writes_not_allowed'){state.readOnly=true;state.card=null;}
     var again=state.last&&state.last.stage===2?secondRefusal(d,state.card):null;
     if(again){state.card=null;state.asked=null;state.last=null;say(again);draw();return;}
+    if(sent()&&['rate_limited','not_found','mcp_unavailable','expired'].indexOf(d.error)>=0){say(UNKNOWN+'（'+d.error+'）');draw();return;}
+    if(sent()){state.card=null;state.asked=null;state.last=null;}
     say('THTH の断り: '+d.error+(typeof d.next==='string'?'。'+d.next:''));
     draw();return;
   }
@@ -338,14 +356,16 @@ window.ththRender=function(result){var sc=result&&result.structuredContent;
     return;
   }
   if(d.report_type==='schedule'){state.drafts=Array.isArray(d.items)?d.items:[];draw();return;}
-  if(result.isError){say('THTH が断りました。'+(typeof d.reason==='string'?' '+d.reason:''));return;}
+  if(result.isError){var why=reasonOf(sc,d);
+    if(sent()){state.card=null;state.asked=null;state.last=null;draw();}
+    say('THTH が断りました。'+(why||'理由は返りませんでした。会話で AI に、同じ原稿の承認の様子を聞いてください。'));return;}
   if(state.last&&state.last.stage===2){stamp(state.last.command);return;}
   if(d.approved===true){stamp('approve');return;}
   say('表示できる結果が不足しています。');
 };
 
 document.getElementById('confirm').addEventListener('click',second);
-document.getElementById('cancel').addEventListener('click',function(){state.card=null;state.asked=null;state.last=null;say('やめました。何もしていません。');draw();});
+document.getElementById('cancel').addEventListener('click',function(){var was=sent();state.card=null;state.asked=null;state.last=null;say(was?UNKNOWN:'やめました。何もしていません。');draw();});
 
 /* thth-bridge:begin */
 (function () {
