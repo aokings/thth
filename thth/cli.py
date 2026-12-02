@@ -627,12 +627,27 @@ def _expand_targets(files, *, only_draft: bool, account=None, purpose=None, wait
                     if fm.get("status") != only_status or account is not None and fm.get("account") != account:
                         skipped += 1
                         continue
+                except UnicodeDecodeError:
+                    # 文字として読めないので status が判らない。黙って外さず対象に入れ、1 本ずつの検め
+                    # （`_prepare_one`・`_revoke_one` など）に名指しで断らせる。承認は 1 本でも断れば全部断るまま。
+                    pass
                 except OSError:
                     continue
             out.append(path)
     note = (f"（ディレクトリから {skipped} 本を対象外にしました: {only_status} でないか account の条件外）"
             if skipped else "")
     return out, note
+
+
+def _unreadable_draft(path: str, exc: Exception, what: str) -> str:
+    """原稿を読めないときの断り。UTF-8 でない原稿には なぜ・通すには・もっと良く を添える（docs/原則_前向きな断り.md）。"""
+    text = f"読めないので{what}（{exc.__class__.__name__}）: {path}"
+    if isinstance(exc, UnicodeDecodeError):
+        text += ("。なぜ: 原稿は UTF-8 の文字として読みます（このファイルには UTF-8 でない所があります）。"
+                 "通すには: UTF-8 で保存し直して commit・push してから打ち直してください"
+                 "（原稿でないファイルなら、queue のディレクトリの外へ移してください）。"
+                 "もっと良く: 急ぐなら、ディレクトリでなく読める原稿を名指しすると、その分だけ先に進められます")
+    return text
 
 
 def _announce_note(fm: dict, account_cfg: dict):
@@ -799,6 +814,8 @@ def _prepare_one(path: str):
     from . import bundle as bundle_mod
     try:
         raw_text = open(path, encoding="utf-8").read()
+    except UnicodeDecodeError as e:
+        return None, _unreadable_draft(path, e, "承認できません")
     except OSError as e:
         return None, f"{path}: 読めません（{e}）"
     if bundle_mod.is_bundle_text(raw_text):
@@ -2099,7 +2116,7 @@ def _revoke_one(path: str, repo_dir: str, *, account, revoked_by: str, revoked_a
     try:
         raw_text = open(path, encoding="utf-8").read()
     except (OSError, UnicodeDecodeError) as exc:
-        return f"読めないので取り消せません（{exc.__class__.__name__}）: {path}"
+        return _unreadable_draft(path, exc, "取り消せません")
     if bundle_mod.is_bundle_text(raw_text):
         b = bundle_mod.parse_text(raw_text, path)
         fm = b.front_matter
@@ -2217,15 +2234,16 @@ def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, path
             if not synced:
                 print(f"repo を同期できないので下見を出せません（いまの状態が判りません）: {sync_err}", file=sys.stderr)
                 return 1
-            value = stop_preview.confirm_value(command, undo, values, paths, repo_dir, check)
+            planned = stop_preview.planned_rows(paths)
+            value = stop_preview.confirm_value(command, undo, values, paths, repo_dir, check, planned)
             for path in by_repo[repo_dir]:
                 problem = check(path, repo_dir)
                 if problem:
                     refused.append((path, problem))
                 else:
                     checked.append((path, repo_dir))
-            body = stop_preview.payload(command, undo, values, by_repo, checked, refused, value,
-                                        getattr(args, "account", None))
+            body = stop_preview.payload(command, undo, values, checked, refused, value,
+                                        getattr(args, "account", None), planned)
         finally:
             repo_lock.release()
         if not checked and not args.json:
@@ -2233,6 +2251,10 @@ def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, path
                 print(problem, file=sys.stderr)
             return 1
         return stop_preview.show(body, args.json, _print_json)
+    if args.json:
+        # 対象がみな git の外（repo が 1 つも無い）でも、--json の答えは JSON で返す（監査 6.3.0 の軽い 10）。
+        return stop_preview.show(stop_preview.payload(command, undo, values, [], refused, None,
+                                                      getattr(args, "account", None)), True, _print_json)
     for _path, problem in refused:
         print(problem, file=sys.stderr)
     return 1
@@ -2307,7 +2329,7 @@ def cmd_revoke(args) -> int:
             refused.append((path, f"git repo の中のファイルではないので取り消しを記録できません: {path}"))
             continue
         by_repo.setdefault(os.path.realpath(repo_dir), []).append(path)
-    if single and refused:
+    if single and refused and not getattr(args, "dry_run", False):   # 下見の断りは門が返す（--json なら JSON）
         print(refused[0][1], file=sys.stderr)
         return 1
 
@@ -2605,7 +2627,7 @@ def _withdraw_one(path: str, repo_dir: str, *, account, by: str, at: str, reason
     try:
         raw_text = open(path, encoding="utf-8").read()
     except (OSError, UnicodeDecodeError) as exc:
-        return f"読めないので閉じられません（{exc.__class__.__name__}）: {path}"
+        return _unreadable_draft(path, exc, "閉じた記録を戻せません" if undo else "閉じられません")
     if bundle_mod.is_bundle_text(raw_text):
         b = bundle_mod.parse_text(raw_text, path)
         fm, malformed = b.front_matter, b.malformed
@@ -2788,7 +2810,7 @@ def _hold_one(path: str, repo_dir: str, *, account, by: str, at: str, until, rea
         try:
             raw_text = open(path, encoding="utf-8").read()
         except (OSError, UnicodeDecodeError) as exc:
-            return None, None, f"読めないので止められません（{exc.__class__.__name__}）: {path}"
+            return None, None, _unreadable_draft(path, exc, "止めを外せません" if undo else "止められません")
         if bundle_mod.is_bundle_text(raw_text):
             b = bundle_mod.parse_text(raw_text, path)
             return b.front_matter, (bool(b.front_matter.get("post_id"))
@@ -2974,6 +2996,8 @@ def cmd_hold(args) -> int:
         def _held_row(p):
             try:
                 return queuefile.parse(p).front_matter
+            except UnicodeDecodeError:
+                return None   # 読めない: 黙って外さず `_hold_one` に断らせる
             except (OSError, ValueError):
                 return {}
         kept = []
@@ -2982,7 +3006,9 @@ def cmd_hold(args) -> int:
                 kept.append(p)
                 continue
             fm_p = _held_row(p)
-            if undo:
+            if fm_p is None:
+                kept.append(p)
+            elif undo:
                 if fm_p.get("held_until"):
                     kept.append(p)
             elif fm_p.get("held_until") and report_mod.is_held(fm_p, now=jst.now_jst()):
@@ -5772,6 +5798,9 @@ def cmd_board(args) -> int:
             # 出て 48 時間の内に媒体から消えた自分の投稿（12/1 #10852・記録から 7 日）。
             for gone_item in row.get("recent_gone") or []:
                 print(f"  **{gone_item['message']}**")
+            # その知らせを、数がまた読めて外した記録（1 日だけ・止まりではない・監査 6.3.0 の軽い 4）。
+            for back_item in row.get("recent_back") or []:
+                print(f"  {back_item['message']}")
             # 6.1.2: 出す直前の関門で待たせている予約（止まりではない・待てば出る）。
             for held_item in row.get("gate_held") or []:
                 why = "今日の投稿の上限" if held_item.get("reason") == "daily_limit" else "連投の柵"

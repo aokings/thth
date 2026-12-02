@@ -802,6 +802,8 @@ def board_summary(now=None) -> dict:
             "next_wake": _next_wake(name),
             # 出て 48 時間の内に媒体から消えた自分の投稿（記録から 7 日・取り下げの記録があれば出ない）。
             "recent_gone": recent_gone,
+            # その知らせを、採取でまた数が読めて外した記録（1 日だけ・`stuck` には入れない・監査 6.3.0 の軽い 4）。
+            "recent_back": recent_gone_mod.visible_back(state_dir, now=now, retracted_ids=retracted_ids),
             "inflight_started": (inflight_diagnostic.since
                                   if inflight_diagnostic else None),
             "inflight_reason": (inflight_diagnostic.reason

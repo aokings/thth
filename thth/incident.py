@@ -430,8 +430,29 @@ def _trim(row):
     """送れない・書き戻せない事象で溢れた outbox を、止めずに古い順に落とす。
 
     今も開いている止まり（run の止まり・held）は残す。それだけで溢れるときは、復旧と結ぶ
-    いちばん新しい止まりの 1 件だけを残す。
+    いちばん新しい止まりの 1 件だけを残す。落とした本数は箱の `dropped` に控える（監査 6.3.0 の軽い 8）。
     """
+    before = len(row["events"])
+    _trim_events(row)
+    lost = before - len(row["events"])
+    if lost:
+        row["dropped"] = {"count": dropped_view(row)["dropped_events"] + lost, "last_at": jst.iso(jst.now_jst())}
+
+
+def dropped_view(row) -> dict:
+    """上限で落とした事象の本数と最後に落とした時刻（`thth notifications status` が出す）。
+
+    旧い版は `dropped` を読まず、箱を書き直すときもそのまま残す。形が違っても箱は壊れたことにしない（`_validate`
+    では見ない・0 本と読む）——数の控えのために通知を止めない。"""
+    value = row.get("dropped") if isinstance(row, dict) else None
+    count = value.get("count") if isinstance(value, dict) else None
+    if type(count) is not int or count <= 0:
+        return {"dropped_events": 0, "last_dropped_at": None}
+    at = value.get("last_at")
+    return {"dropped_events": count, "last_dropped_at": at if isinstance(at, str) and jst.parse(at) else None}
+
+
+def _trim_events(row):
     excess = len(row["events"]) - OUTBOX_MAX
     if excess <= 0:
         return
@@ -901,7 +922,14 @@ def cmd_notifications(args):
             raise ValueError("account_required")
         status = readiness(cfg)
         if args.action == "status":
-            status = summary(cfg, accounts.state_dir_for(args.account))
+            state_dir = accounts.state_dir_for(args.account)
+            status = summary(cfg, state_dir)
+            # 上限で落とした本数（board の答えには足さない）。箱を読めなければ None（0 本と言わない）。
+            try:
+                status.update(dropped_view(_load(Path(state_dir) / STATE_FILE, {}))
+                              if status["outbox"] == "ok" else {"dropped_events": None, "last_dropped_at": None})
+            except (OSError, ValueError):
+                status.update(dropped_events=None, last_dropped_at=None)
             print(json.dumps(status, ensure_ascii=False))
             return 0 if all(status.get(k) for k in ("user_configured", "admin_configured", "smtp_configured")) else 1
         if not all(status.values()):

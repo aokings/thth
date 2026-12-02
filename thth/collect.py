@@ -1277,7 +1277,9 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 back = recent_gone_mod.read(follow_state_dir).get(str(post_id))
                 if back is not None and not back.get("back_at"):
                     try:
-                        recent_gone_mod.mark_back(follow_state_dir, post_id, now=now)
+                        # 黙って消さない（監査 6.3.0 の軽い 4）: log に 1 行、board に 1 日だけ残す。
+                        recent_gone_mod.mark_back(follow_state_dir, post_id, now=now, seen=True)
+                        log(recent_gone_mod.back_message(str(post_id), {**back, "back_at": jst.iso(now)}))
                     except OSError as e:  # 採取は続ける（次の刻みでまた試す）
                         log(f"また読めた投稿の記録を書けませんでした: {post_id}（{e.__class__.__name__}）")
         if metrics is not None:

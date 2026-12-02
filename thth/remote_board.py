@@ -28,6 +28,7 @@ ROW_KEYS = (
     "unapproved_soon", "held_soon", "held_count", "held_upcoming_count",
     "needs_review", "approval_stale_count", "awaiting_confirm_count", "confirm_due_count",
     "waiting_reply_count", "collect_pending", "inflight", "stuck", "publish_hold", "recent_gone",
+    "recent_back",
     # 6.2.0: 出す直前の関門で待たせている予約と、次に用のある時刻の控え
     "gate_held", "next_wake",
     "token_state", "token_remaining_days", "inbox_state", "running", "repo_running",
@@ -59,14 +60,14 @@ def _row(row):
         return None
     out = {}
     for key in ROW_KEYS:
-        if key not in row:
+        if key not in row or key == "recent_back" and not row[key]:   # ふだんは空（33 口座分の字を使わない）
             continue
         value = row[key]
         if key == "unapproved_soon":
             value = _cell(value, "paths")
         elif key == "held_soon":
             value = _cell(value, "items")
-        elif key in ("needs_review", "cannot_say", "recent_gone", "gate_held"):
+        elif key in ("needs_review", "cannot_say", "recent_gone", "recent_back", "gate_held"):
             value = _cut(value, key + "_more", out)
         out[key] = value
     return out

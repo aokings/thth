@@ -27,6 +27,8 @@ STATE_FILE = "recent_gone.json"
 RECENT_HOURS = 48
 # board と hub に出す日数（記録した時刻から）。過ぎた記録は次に書く回に落とす。
 SHOW_DAYS = 7
+# 採取でまた数が読めて知らせを外したことを、board の `recent_back` に出す日数（外した時刻から・監査 6.3.0 の軽い 4）。
+BACK_SHOW_DAYS = 1
 CODE = "recent_post_gone"
 
 
@@ -60,7 +62,8 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     rows = read(state_dir)
     keep = now - datetime.timedelta(days=SHOW_DAYS)
     changed = False
-    for pid in [pid for pid, row in rows.items() if (jst.parse(row.get("gone_at")) or now) < keep]:
+    for pid in [pid for pid, row in rows.items()
+                if (jst.parse(row.get("gone_at")) or now) < keep and not _back_showing(row, now)]:
         del rows[pid]
         changed = True
     fresh = []
@@ -94,16 +97,27 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     return fresh
 
 
-def mark_back(state_dir: str, post_id: str, *, now) -> None:
+def _back_showing(row: dict, now) -> bool:
+    """採取で「また読めた」と外した記録が、board に残す `BACK_SHOW_DAYS` 日の内か。"""
+    back = jst.parse(row.get("back_at"))
+    return bool(row.get("back_seen")) and back is not None \
+        and back >= now - datetime.timedelta(days=BACK_SHOW_DAYS)
+
+
+def mark_back(state_dir: str, post_id: str, *, now, seen: bool = False) -> None:
     """消えた記録に「また読めた」と足す（board から外れる）。無ければ何もしない。書けなければ `OSError`。
 
     行は残す: 前に届いた Webhook の `delete` で、もう一度「消えた」と記録しないため（`note`）。
+    `seen` は採取で数が読めて外した印（board の `recent_back` に 1 日出す）。人が `retract --restored` で
+    戻したときは付けない（人がもう知っている）。
     """
     rows = read(state_dir)
     row = rows.get(str(post_id))
     if row is None or row.get("back_at"):
         return
     row["back_at"] = jst.iso(now)
+    if seen:
+        row["back_seen"] = True
     path = path_for(state_dir)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -144,6 +158,22 @@ def visible(account: str, state_dir: str, *, now, retracted_ids=()) -> list:
                     "show_until": jst.iso(gone_at + datetime.timedelta(days=SHOW_DAYS)),
                     "message": message(account, pid, row)})
     out.sort(key=lambda r: (r["gone_at"], r["post_id"]))
+    return out
+
+
+def back_message(post_id: str, row: dict) -> str:
+    return (f"{post_id}（{row.get('posted_at') or '出た時刻不明'} に出た投稿・{row.get('gone_at')} に消えたと知らせた）の数が、"
+            f"{row.get('back_at')} の採取でまた読めたので、知らせを外しました。API で読めても媒体のアプリで見えるとは"
+            "限らないので、アプリで見えるか確かめてください。見えなければ媒体のアプリから異議を出せます")
+
+
+def visible_back(state_dir: str, *, now, retracted_ids=()) -> list:
+    """board に出す「また読めた」の行（外してから `BACK_SHOW_DAYS` 日の内）。古い順。読むだけ・`stuck` には入れない。"""
+    retracted = {str(pid) for pid in retracted_ids if pid}
+    out = [{"post_id": pid, "posted_at": row.get("posted_at"), "gone_at": row.get("gone_at"),
+            "back_at": row.get("back_at"), "message": back_message(pid, row)}
+           for pid, row in read(state_dir).items() if pid not in retracted and _back_showing(row, now)]
+    out.sort(key=lambda r: (r["back_at"], r["post_id"]))
     return out
 
 
