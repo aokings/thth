@@ -15,7 +15,7 @@ export class TestPersonK extends TestPerson {
 }
 export class TestConnector extends Connector {
   now(){return this.clock??Date.now();}
-  async configure(body){this.clock=body.clock;if(body.alarm)await this.alarm();}
+  async configure(body){if(body.ui)for(const [k,v] of this.ctx.storage.kv.list({prefix:'device:'}))if(v.owner===body.ui)this.noteUi(k.slice(7),true);this.clock=body.clock;if(body.alarm)await this.alarm();}
   inspect(){return [...this.ctx.storage.kv.list()];}
 }
 import {personStub} from '../src/person.js';

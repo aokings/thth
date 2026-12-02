@@ -96,6 +96,8 @@ ACTION_PASS: dict[str, dict[str, Spec]] = {
     },
 }
 ACTION_WRITES = {"reply": frozenset({"approve", "ignore"})}
+# コネクタの鍵では `--dry-run`（1 段目）か `--confirm`（2 段目）のちょうど 1 つが要る命令。
+TWO_STEP = frozenset({"revoke", "withdraw", "hold"})
 # 通り道に入る命令の名前のすべて（Mac の `remote.passthrough` が見る）。
 PASS_COMMANDS = frozenset(ALL) | frozenset(ACTION_PASS)
 ID = re.compile(r"[0-9]{1,32}\Z")
@@ -284,6 +286,10 @@ def execute(context, request) -> dict:
     if command in ACTION_PASS:
         # 口座は名前の位置。読むだけ（pending）でも、鍵の口座で括りの台帳にある口座だけ。
         _check_account(context, names[1])
+    if command in TWO_STEP and context.lane.startswith(CONNECTOR_LANE) and (
+            ("--dry-run" in opts) == (_option(opts, "--confirm") is not None)):
+        # コネクタの鍵の止める向きの操作は 1 段で書かせない（Worker の組み方だけに頼らない・第26 12/3）。
+        raise ReportServiceError("connector_two_step_required")
     if writes:
         if not context.writes or not context.actor or not context.credential_digest:
             raise ReportServiceError("writes_not_allowed")
@@ -294,7 +300,10 @@ def execute(context, request) -> dict:
     argv = [command, *opts, *names]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("THTH_WS", "THTH_ACCOUNTS_DIR", "THTH_LANE",
                                                                       "THTH_REMOTE_CONFIG"))}
-    env.update(THTH_WS=context.workspace, THTH_ACTOR=actor, NO_COLOR="1", THTH_PASS_NOTES="1")
+    env.update(THTH_WS=context.workspace, THTH_ACTOR=actor, NO_COLOR="1")
+    env.pop("THTH_PASS_NOTES", None)
+    if context.lane.startswith(CONNECTOR_LANE):
+        env["THTH_PASS_NOTES"] = "1"   # ほかのレーンの鍵の答えの形は変えない
     try:
         proc = subprocess.run([sys.executable, "-m", "thth", *argv], capture_output=True, text=True,
                               timeout=TIMEOUT, env=env, stdin=subprocess.DEVNULL,

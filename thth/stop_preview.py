@@ -4,7 +4,9 @@
 出る時刻も無く、人が判断できなかった。`--dry-run` は、repo のロックの中・同期のあとで、書く手前までと同じ検めを
 通し（`_revoke_one` などの `dry=True`）、本文の全文・宛先・出る時刻・確認の値（`confirm`）を返す。
 `--confirm <値>` は、書く前にロックの中で同じ値を作り直し、違えば 1 本も書かない。
-確認の値に入る物: 操作と引数・原稿の並び・原稿のファイルの中身・実効の状態・止めの行。見込みの時刻は動くので入れない。
+確認の値に入る物: 操作と引数・原稿の並びと中身・1 段目に見せた行（宛先・送る形の本文・状態・止め・はてなの記事）・
+原稿ごとの通った／断った・オートセットの置いた時刻（見せた時刻と違う時刻に置き直されたら見せ直す）。
+見込みの時刻・目安・過ぎた印は読むたびに動くので入れない。
 """
 from __future__ import annotations
 
@@ -46,39 +48,91 @@ def _read(path):
     return raw, qf.front_matter, None, qf
 
 
-def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str) -> str:
-    """見せた中身の指紋（`repo_dir` のロックの中・同期のあとで呼ぶ）。"""
+DRIFTS = ("when", "past", "post_at_estimate", "autoset")   # 読むたびに動く欄（確認の値に入れない）
+
+
+def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str, check) -> str:
+    """見せた中身の指紋（`repo_dir` のロックの中・同期のあとで呼ぶ）。
+
+    1 段目の行（宛先・媒体・送る形の本文・はてなの記事の指紋）と、原稿ごとの通った・断ったも入る。1 段目で断って
+    見せていない原稿が、2 段目で通るようになっていても書かない（監査 12/3 の M1）。"""
     approval_ledger._LOAD_CACHE.clear()
     rows = []
+    planned = _schedule_rows([(p, fm) for p, fm in _fms(paths) if fm.get("publish_by")])
     for path in paths:
         try:
-            raw, fm, _b, _q = _read(path)
+            raw = hashlib.sha256(_read(path)[0].encode("utf-8")).hexdigest()
         except (OSError, UnicodeDecodeError, ValueError) as exc:
-            rows.append([_key(path, repo_dir), "unreadable", exc.__class__.__name__])
-            continue
-        rows.append([_key(path, repo_dir), hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-                     *(str(fm.get(k)) for k in ("account", "status", "held_until", "held_reason"))])
-    body = json.dumps(["thth-stop-1", command, undo, sorted(args.items()), sorted(rows)], ensure_ascii=False)
+            raw = exc.__class__.__name__
+        shown = {k: v for k, v in row(path, repo_dir).items() if k not in DRIFTS}
+        rows.append([_key(path, repo_dir), raw, check(path, repo_dir) is None, shown,
+                     ((planned.get(path) or {}).get("autoset") or {}).get("placed_at")])
+    body = json.dumps(["thth-stop-2", command, undo, sorted(args.items()), sorted(rows, key=lambda r: r[0])],
+                      ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:CONFIRM_LENGTH]
 
 
-def _when(fm) -> str:
+def _schedule_rows(path_fms) -> dict:
+    """原稿のパス → schedule の行（置いた時刻・見込み・目安・時刻を過ぎた印）。読めない口座の分は無い。"""
+    from . import jst, report
+    out = {}
+    for account in sorted({fm.get("account") for _p, fm in path_fms if isinstance(fm.get("account"), str)}):
+        try:
+            cfg = accounts_mod.load_account(account)
+            rows = {r["path"]: r for r in report._schedule_rows(account, cfg, now=jst.now_jst())}
+            root = accounts_mod.resolved_repo_dir(cfg)
+        except Exception:  # noqa: BLE001 — 予定の一覧が作れなくても、原稿に書いた予定は見せる
+            continue
+        for path, fm in path_fms:
+            if fm.get("account") == account:
+                found = rows.get(approval_ledger.rel_key(path, root) or "")
+                if found is not None:
+                    out[path] = found
+    return out
+
+
+def _fms(paths) -> list:
+    out = []
+    for path in paths:
+        try:
+            out.append((path, _read(path)[1]))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+    return out
+
+
+def _when(fm, planned) -> str:
+    auto = (planned or {}).get("autoset")
+    late = "（この時刻はもう過ぎています）" if (planned or {}).get("past") else ""
     by = fm.get("publish_by")
+    if fm.get("status") == "withdrawn":
+        return "閉じているので出ません"
     if by:
         start = fm.get("publish_from")
-        return (f"{start} から" if start else "承認を確定した時から") + f" {by} までに出し切る（日と時刻は THTH が置く）"
+        period = (f"{start} から" if start else "承認を確定した時から") + f" {by} まで"
+        if auto and auto.get("placed_at"):
+            return f"{auto['placed_at']} に出る予定（THTH が {period}の間に置いた時刻。変わることがあります）{late}"
+        seen = f"。いまの見込みは {planned['publish_at']} で、決まった時刻ではありません" if auto else ""
+        return f"{period}に出し切る（日と時刻は THTH が置く・まだ置いていません{seen}）"
     at = fm.get("publish_at")
-    return f"{at} に出る予定" if at else "出る時刻は書いてありません"
+    if not at:
+        return "出る時刻は書いてありません"
+    about = (planned or {}).get("post_at_estimate")
+    return ("" if fm.get("status") == "approved" else "承認されれば ") + f"{at} に出る予定" + (f"（目安は {about}）" if about else "") + late
 
 
-def row(path: str, repo_dir: str) -> dict:
+def row(path: str, repo_dir: str, planned=None) -> dict:
     """1 本の中身（本文は全文。送る形にできなければ原稿のままの本文を `text_is_raw` で）。"""
     try:
         raw, fm, b, qf = _read(path)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return {"file": _key(path, repo_dir), "cannot_say": f"原稿を読めません（{exc.__class__.__name__}）"}
     out = {"file": _key(path, repo_dir), "rel": _key(path, repo_dir), "account": fm.get("account"), "media": None,
-           "status": fm.get("status"), "publish_at": fm.get("publish_at"), "when": _when(fm)}
+           "status": fm.get("status"), "publish_at": fm.get("publish_at"), "when": _when(fm, planned),
+           "past": bool((planned or {}).get("past"))}
+    for key in ("post_at_estimate", "autoset"):
+        if (planned or {}).get(key):
+            out[key] = planned[key]
     cfg = None
     try:
         cfg = accounts_mod.load_account(fm.get("account"))
@@ -91,13 +145,38 @@ def row(path: str, repo_dir: str) -> dict:
         if value not in (None, "", []):
             out["attached_media" if key == "media" else key] = value
     text = None
+    from . import hatena_entry
+    if cfg is not None and b is None and hatena_entry.is_hatena(cfg):
+        # はてな（WordPress なども）の本文は記事のファイル。原稿の節は使わない（監査 12/3 の D1）。
+        out["kind"] = hatena_entry.KIND
+        for key in ("op", "title", "article", "article_source", "delivery"):
+            if fm.get(key):
+                out[key] = fm[key]
+        try:
+            m = hatena_entry.material(fm, cfg, fm.get("account"))
+        except Exception as exc:  # noqa: BLE001 — 記事を送る形にできなくても止められる（記事のファイルの中身は指紋に入れる）
+            code = getattr(exc, "code", exc.__class__.__name__)
+            out["cannot_say"] = f"記事の本文を送る形にできませんでした（{code}）。本文は見せられていません"
+            try:
+                with open(hatena_entry.repo_file(cfg.get("repo_dir"), fm.get("article_source")), "rb") as f:
+                    out["article_sha256"] = hashlib.sha256(f.read()).hexdigest()
+            except Exception:  # noqa: BLE001
+                pass
+            return out
+        for key in ("op", "form", "title", "categories", "blog_id", "entry_id", "delivery"):
+            out[key] = m.get(key)
+        out["images"] = [r.get("path") for r in m["images"]]
+        out["material_sha"] = m["approved_sha"]
+        out["text"] = m["body"]
+        if m["op"] == "delete":
+            out["text_note"] = "記事を消す予約です（送る本文はありません）"
+        return out
     if b is not None:
         out["kind"] = "bundle"
         try:
             segments, problems = bundle_mod.load_segments(b, out["media"])
             if segments and not problems:
                 out["segments"] = bundle_mod.effective_segments(segments, cfg, fm.get("topic"))
-                text = "\n\n".join(out["segments"])
         except Exception:  # noqa: BLE001 — 送る形にできなければ原稿のまま
             out.pop("segments", None)
         out["posted_segments"] = sum(1 for p in b.posts if p.get("post_id"))
@@ -108,6 +187,8 @@ def row(path: str, repo_dir: str) -> dict:
                 text = approval_mod.effective_section(section, cfg, fm.get("topic"))
         except Exception:  # noqa: BLE001
             text = None
+    if out.get("segments"):
+        return out   # 束は段ごとの全文（`text` に二重に入れない）
     if text is None:
         text = (b.body if b is not None else qf.body) or raw
         out["text_is_raw"] = True
@@ -117,7 +198,8 @@ def row(path: str, repo_dir: str) -> dict:
 
 def payload(command: str, undo: bool, args: dict, by_repo: dict, checked: list, refused: list, confirm, account) -> dict:
     """1 段目の答え。`checked` は (path, repo_dir)、`refused` は (path, 理由)。"""
-    ok = [row(path, repo_dir) for path, repo_dir in checked]
+    planned = _schedule_rows(_fms([p for p, _r in checked]))
+    ok = [row(path, repo_dir, planned.get(path)) for path, repo_dir in checked]
     accounts = {r.get("account") for r in ok if r.get("account")}
     return {"status": "confirm_required" if ok else "refused", "command": command, "dry_run": True, "undo": undo,
             "not_until_confirmed": True, "effect": EFFECTS[(command, undo)],
@@ -139,6 +221,12 @@ def show(body: dict, as_json: bool, print_json) -> int:
             print(f"  口座 : {r.get('account')}（{r.get('media') or '媒体は読めません'}）")
             print(f"  予定 : {r.get('when') or r.get('cannot_say')}")
             print(f"  状態 : {r.get('status')}")
+            if r.get("title"):
+                print(f"  題   : {r['title']}（{r.get('op')}）")
+            if r.get("cannot_say"):
+                print(f"  {r['cannot_say']}")
+            for i, segment in enumerate(r.get("segments") or [], 1):
+                print(f"--- {i} 段目\n{segment}")
             if r.get("text") is not None:
                 print(r["text"])
         for r in body["refused"]:

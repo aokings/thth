@@ -2198,6 +2198,9 @@ def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, path
         print("別々の repo の原稿を一度に確かめられません（--account か repo ごとに分けてください）: "
               + " / ".join(sorted(by_repo)), file=sys.stderr)
         return 2
+    if len({os.path.realpath(p) for p in paths}) != len(paths):
+        print("同じ原稿が 2 度入っています。1 度ずつにして打ち直してください。", file=sys.stderr)
+        return 2
     if not dry:
         return None
     checked, value, refused = [], None, list(refused)
@@ -2214,7 +2217,7 @@ def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, path
             if not synced:
                 print(f"repo を同期できないので下見を出せません（いまの状態が判りません）: {sync_err}", file=sys.stderr)
                 return 1
-            value = stop_preview.confirm_value(command, undo, values, paths, repo_dir)
+            value = stop_preview.confirm_value(command, undo, values, paths, repo_dir, check)
             for path in by_repo[repo_dir]:
                 problem = check(path, repo_dir)
                 if problem:
@@ -2235,11 +2238,12 @@ def _stop_gate(args, command: str, undo: bool, values: dict, by_repo: dict, path
     return 1
 
 
-def _stop_confirmed(args, command: str, undo: bool, values: dict, paths: list, repo_dir: str) -> str | None:
+def _stop_confirmed(args, command: str, undo: bool, values: dict, paths: list, repo_dir: str,
+                    check) -> str | None:
     """`--confirm` の値がいまの中身と合うか（repo のロックの中・同期のあと）。合わなければ断る理由。"""
     from . import stop_preview
     confirm = getattr(args, "confirm", None)
-    if confirm is None or confirm == stop_preview.confirm_value(command, undo, values, paths, repo_dir):
+    if confirm is None or confirm == stop_preview.confirm_value(command, undo, values, paths, repo_dir, check):
         return None
     return ("confirm_mismatch: 見せたときから中身が変わったか、確認の値が違うので、何もしていません"
             "（本文・予定・状態・引数・原稿の並びのどれか）。"
@@ -2324,9 +2328,9 @@ def cmd_revoke(args) -> int:
         return 2
     revoked_at = jst.iso()
     stop_values = {"reason": args.reason or None, "only_account": account}
-    gate = _stop_gate(args, "revoke", False, stop_values, by_repo, paths, refused,
-                      lambda p, r: _revoke_one(p, r, account=account, revoked_by=revoked_by, revoked_at=revoked_at,
-                                               reason=args.reason, dry=True))
+    def stop_check(p, r):
+        return _revoke_one(p, r, account=account, revoked_by=revoked_by, revoked_at=revoked_at, reason=args.reason, dry=True)
+    gate = _stop_gate(args, "revoke", False, stop_values, by_repo, paths, refused, stop_check)
     if gate is not None:
         return gate
 
@@ -2356,7 +2360,7 @@ def cmd_revoke(args) -> int:
                 refused += [(p, f"repo を同期できないので取り消しません（いまの状態が判りません）: {sync_err}")
                             for p in repo_paths]
                 continue
-            mismatch = _stop_confirmed(args, "revoke", False, stop_values, paths, repo_dir)
+            mismatch = _stop_confirmed(args, "revoke", False, stop_values, paths, repo_dir, stop_check)
             if mismatch:
                 refused += [(p, mismatch) for p in repo_paths]
                 continue
@@ -2710,9 +2714,9 @@ def cmd_withdraw(args) -> int:
         by_repo.setdefault(os.path.realpath(repo_dir), []).append(path)
     at = jst.iso()
     stop_values = {"reason": args.reason or None, "only_account": account}
-    gate = _stop_gate(args, "withdraw", undo, stop_values, by_repo, paths, refused,
-                      lambda p, r: _withdraw_one(p, r, account=account, by=by, at=at, reason=args.reason, undo=undo,
-                                                 dry=True))
+    def stop_check(p, r):
+        return _withdraw_one(p, r, account=account, by=by, at=at, reason=args.reason, undo=undo, dry=True)
+    gate = _stop_gate(args, "withdraw", undo, stop_values, by_repo, paths, refused, stop_check)
     if gate is not None:
         return gate
     done = []
@@ -2732,7 +2736,7 @@ def cmd_withdraw(args) -> int:
                 refused += [(p, f"repo を同期できないので記録しません（いまの状態が判りません）: {sync_err}")
                             for p in repo_paths]
                 continue
-            mismatch = _stop_confirmed(args, "withdraw", undo, stop_values, paths, repo_dir)
+            mismatch = _stop_confirmed(args, "withdraw", undo, stop_values, paths, repo_dir, stop_check)
             if mismatch:
                 refused += [(p, mismatch) for p in repo_paths]
                 continue
@@ -3006,9 +3010,9 @@ def cmd_hold(args) -> int:
         by_repo.setdefault(os.path.realpath(repo_dir), []).append(path)
     at = jst.iso()
     stop_values = {"reason": reason, "until": until, "only_account": account}
-    gate = _stop_gate(args, "hold", undo, stop_values, by_repo, paths, refused,
-                      lambda p, r: _hold_one(p, r, account=account, by=by, at=at, until=until, reason=reason, undo=undo,
-                                             dry=True)[0])
+    def stop_check(p, r):
+        return _hold_one(p, r, account=account, by=by, at=at, until=until, reason=reason, undo=undo, dry=True)[0]
+    gate = _stop_gate(args, "hold", undo, stop_values, by_repo, paths, refused, stop_check)
     if gate is not None:
         return gate
     done = []
@@ -3029,7 +3033,7 @@ def cmd_hold(args) -> int:
                                 "通すには thth doctor で repo の様子を見て、直ってから打ち直してください")
                             for p in repo_paths]
                 continue
-            mismatch = _stop_confirmed(args, "hold", undo, stop_values, paths, repo_dir)
+            mismatch = _stop_confirmed(args, "hold", undo, stop_values, paths, repo_dir, stop_check)
             if mismatch:
                 refused += [(p, mismatch) for p in repo_paths]
                 continue

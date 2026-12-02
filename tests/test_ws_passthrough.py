@@ -362,3 +362,27 @@ def test_reply_only_on_the_keys_accounts(garden_draft, monkeypatch, action):
     with pytest.raises(ReportServiceError, match="pass_target_invalid"):
         sp.execute(_writer(), {"operation": "ws_command", "account": "gamma-garden",
                                "argv": ["reply", action, "delta-garden", "1789"]})
+
+
+STOPS = {"revoke": [], "withdraw": [], "hold": ["--until", "2099-12-01", "--reason", "試し"]}
+
+
+@pytest.mark.parametrize("command", sorted(STOPS))
+@pytest.mark.parametrize("extra,ok", [([], False), (["--dry-run", "--confirm", "c" * 32], False),
+                                      (["--dry-run"], True), (["--confirm", "c" * 32], True)])
+def test_connector_key_must_say_which_step(garden_draft, monkeypatch, command, extra, ok):
+    """コネクタの鍵の止める向きの操作は、1 段目か 2 段目のちょうど 1 つ。ほかのレーンの鍵は今までどおり 1 段でよい。"""
+    argv = [command, "--account", "gamma-garden", *STOPS[command], *extra, "--json", "--", "docs/sns/queue/drop.md"]
+    request = {"operation": "ws_command", "account": "gamma-garden", "argv": argv}
+    seen = _capture(monkeypatch)
+    if ok:
+        assert sp.execute(_writer(lane="connector-x"), request)["rc"] == 0
+        assert seen["env"]["THTH_PASS_NOTES"] == "1"
+    else:
+        with pytest.raises(ReportServiceError, match="connector_two_step_required"):
+            sp.execute(_writer(lane="connector-x"), request)
+        assert not seen
+    seen.clear()
+    monkeypatch.setenv("THTH_PASS_NOTES", "1")
+    assert sp.execute(_writer(), request)["rc"] == 0
+    assert "THTH_PASS_NOTES" not in seen["env"]

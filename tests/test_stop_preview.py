@@ -146,3 +146,94 @@ def test_待つ一覧に止めた本数を添えるのは通り道だけ(isolate
     assert json.loads(plain.stdout) == json.loads(noted.stdout)
     assert "止めている" not in plain.stderr
     assert "止めている下書きが 1 本" in noted.stderr
+
+
+def test_オートセットは置いた時刻を見せ_置き直されたら見せ直す(isolated_account_factory, capsys):
+    from tests.test_v620_autoset import ACCOUNT, _write
+    from thth import autoset, cli
+    acct = isolated_account_factory(ACCOUNT, quiet_hours=["22:00", "06:00"], min_interval_hours=2,
+                                    post_jitter_minutes=25, daily_max_posts=8)
+
+    def run(*args):
+        rc = cli.main([*args, "--by", "テスト", "--json"])
+        got = capsys.readouterr()
+        return rc, json.loads(got.out) if got.out.strip() else got.err
+    path = _write(acct["queue_dir"], "w6-01.md", status="draft")
+    rc, draft = run("withdraw", path, "--dry-run")
+    assert rc == 0 and "まだ置いていません" in draft["files"][0]["when"]
+    assert "決まった時刻ではありません" in draft["files"][0]["when"]
+    _rc, one = run("approve", path)
+    assert run("approve", path, "--confirm", one["confirm"])[0] == 0
+    (key, row), = autoset.load(ACCOUNT)["items"].items()
+    rc, seen = run("revoke", path, "--dry-run")
+    when = seen["files"][0]["when"]
+    assert rc == 0 and jst.parse(when.split(" ")[0]) == jst.parse(row["placed_at"])
+    assert "THTH が" in when and "まだ置いていません" not in when
+    data = autoset.load(ACCOUNT)
+    data["items"][key]["placed_at"] = (jst.parse(row["placed_at"]) + datetime.timedelta(minutes=30)).isoformat()
+    autoset._save(ACCOUNT, data)
+    rc, err = run("revoke", path, "--confirm", seen["confirm"])
+    assert rc == 1 and "confirm_mismatch" in str(err)
+    rc, again = run("revoke", path, "--dry-run")
+    assert again["confirm"] != seen["confirm"]
+    assert run("revoke", path, "--confirm", again["confirm"])[0] == 0
+
+
+def test_時刻を過ぎていればそう言う(isolated_account):
+    at = (datetime.datetime.now(jst.JST) - datetime.timedelta(hours=2)).isoformat()
+    path = write_queue_file(isolated_account["queue_dir"], "p.md", body="## threads\n\n本文です。\n",
+                            fm_overrides={"status": "draft", "approved_sha": None, "publish_at": at})
+    one = json.loads(run_thth(_args("withdraw", path, "--dry-run")).stdout)["files"][0]
+    assert one["past"] is True and "もう過ぎています" in one["when"]
+
+
+# ---- 監査 12/3 の D1・M1・M2・L2・L3 ----
+
+from tests.hatena_s1_flow_helpers import *  # noqa: E402,F401,F403
+from tests.hatena_s1_helpers import world  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("command", ["revoke", "withdraw"])
+def test_はてなは記事の本文と題を見せ_記事が変われば書かない(lane, command):  # noqa: F405
+    path = lane.queue()
+    if command == "revoke":
+        approve(path)  # noqa: F405
+    args = [command, path, "--by", "x", "--reason", "r", "--json"]
+    rc, out, err = call([*args, "--dry-run"])  # noqa: F405
+    assert rc == 0, err
+    seen = json.loads(out)
+    one = seen["files"][0]
+    assert "値動きのまとめ" in one["text"] and one["title"] and one["op"] == "create"
+    lane.write("articles/a.md", ARTICLE_TEXT.replace("値動きのまとめ", "まったく別の記事"))  # noqa: F405
+    rc, out, err = call([*args, "--confirm", seen["confirm"]])  # noqa: F405
+    assert rc == 1 and "confirm_mismatch" in out + err
+
+
+def test_1段目で断った原稿が通るようになっても見せずに書かない(isolated_account, monkeypatch):
+    from thth import stop_preview
+    path = _draft(isolated_account)
+    import os
+    repo = os.path.dirname(path)
+    first = stop_preview.confirm_value("hold", False, {}, [path], repo, lambda p, r: "断る")
+    assert first != stop_preview.confirm_value("hold", False, {}, [path], repo, lambda p, r: None)
+
+
+def test_口座の媒体が変われば確認の値も変わる(isolated_account, monkeypatch):
+    import os
+    from thth import stop_preview
+    path = _draft(isolated_account)
+    ok = lambda p, r: None  # noqa: E731
+    first = stop_preview.confirm_value("hold", False, {}, [path], os.path.dirname(path), ok)
+    real = stop_preview.accounts_mod.load_account
+    monkeypatch.setattr(stop_preview.accounts_mod, "load_account", lambda n: {**real(n), "media": "bluesky"})
+    assert first != stop_preview.confirm_value("hold", False, {}, [path], os.path.dirname(path), ok)
+
+
+def test_下書きは承認されればと言い_同じ原稿の2度渡しは断る(isolated_account):
+    path = _draft(isolated_account)
+    one = json.loads(run_thth(_args("withdraw", path, "--dry-run")).stdout)["files"][0]
+    assert one["when"].startswith("承認されれば ")
+    twice = _args("withdraw", path, "--dry-run")
+    twice.insert(2, path)
+    r = run_thth(twice)
+    assert r.returncode == 2 and "2 度" in r.stderr

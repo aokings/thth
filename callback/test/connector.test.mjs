@@ -824,6 +824,11 @@ test('no screens (12/3): a UI client sees exactly what a plain client sees',asyn
   const p=await person();
   const tokens=await connect(p);
   const plain=[strip(await mcp(tokens.access_token,'initialize',NO_UI_CLIENTS['能力が空'])),strip(await mcp(tokens.access_token,'tools/list'))];
+  // 前の版で画面の client と控えた接続（initialize し直さない）にも、何も足さない。
+  await control({ui:p.id});
+  assert.equal((await control()).find(([k,d])=>k.startsWith('device:')&&d.owner===p.id)[1].ui,true);
+  assert.equal(strip(await mcp(tokens.access_token,'tools/list')),plain[1]);
+  assert.equal((await mcp(tokens.access_token,'resources/list')).error.code,-32601);
   const ui=[strip(await mcp(tokens.access_token,'initialize',UI_CLIENT)),strip(await mcp(tokens.access_token,'tools/list'))];
   assert.deepEqual(ui,plain);
   assert.equal(ui.join('').includes('ui://'),false);assert.equal(ui.join('').includes('画面'),false);
