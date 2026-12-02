@@ -26,7 +26,7 @@ const NEXT={
   key_pending:'THTH のサーバーがまだこのコネクタの鍵を括りに結び付けていません。数十秒後にもう一度呼んでください / try again in a few tens of seconds',
   pending:'VM の答えがまだです。retry_after_seconds のあとに thth_result を同じ request_id で呼ぶ（書く道具を送り直さない） / call thth_result later, never resend',
   writes_not_allowed:'このコネクタは読むだけで許されています。書くには持ち主が同意の頁で「読むだけ」を外して許し直す / this connector is read only',
-  confirm_required:'1 段目（confirm を省いた同じ引数）を先に呼び、その中身を持ち主に見せてから confirm を付ける / call the first step and show it to the person first',
+  confirm_required:'1 段目（confirm を省いた同じ引数・files の並びと wait の有無まで同じ）を先に呼び、その中身を持ち主に見せてから confirm を付ける / call the first step with the very same arguments (same files order, same wait) and show it to the person first',
   confirm_mismatch:'1 段目が返した confirm の値をそのまま付ける / pass the confirm value the first step returned',
   workspace_mismatch:'答えた括りがこのコネクタの括りと違うので中身を出していません。持ち主に知らせ、コネクタを許し直す / reconnect the connector',
   connector_unbound:'このコネクタの鍵の発行の記録が切れました。持ち主にコネクタの接続をやり直してもらう / reconnect the connector',

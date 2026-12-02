@@ -789,11 +789,13 @@ def board_summary(now=None) -> dict:
             # 今も解けていない止まり（無ければ None・hub が読む）。読むだけ。本物の止まりが先で、
             # 無ければ権限の不使用の見張りの知らせ（`permission_watch`・行に `level` が足してある）。
             # どちらも無ければ、出たばかりの投稿が消えた知らせ（`level: yellow`・止まりではない）。
-            "stuck": (incident_mod.stuck(name, state_dir) or meta_stuck.get(name)
-                      or recent_gone_mod.stuck_row(name, recent_gone)
-                      or post_gate_mod.stuck_row(name, gate_held)
-                      # 6.2.0: オートセットの出し切り日を過ぎた／置き切れない見込み（`level: yellow`・止まりではない）。
-                      or _autoset_stuck(name, account_cfg, files, now)),
+            # 監査 6.2.0 の軽い 6: stuck は 1 枠なので、重い行を載せ、ほかの行は符丁と 1 文を `what` に添える
+            # （hub が読む形・キーと型は変えない・permission_watch の「ほか N 件」と同じ作り）。
+            "stuck": _one_stuck(incident_mod.stuck(name, state_dir), meta_stuck.get(name),
+                                recent_gone_mod.stuck_row(name, recent_gone),
+                                post_gate_mod.stuck_row(name, gate_held),
+                                # 6.2.0: オートセットの出し切り日を過ぎた／置き切れない見込み（`level: yellow`・止まりではない）。
+                                _autoset_stuck(name, account_cfg, files, now)),
             # 6.1.2: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
             "gate_held": gate_held,
             # 6.1.2: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。
@@ -960,6 +962,25 @@ def board_summary(now=None) -> dict:
             "meta_watch": meta_view,
             # 6.1.2: 最後の毎分の見回り（`thth tick`・`state/_tick/last.json`）。走っていなければ None。
             "tick": _tick_cell()}
+
+
+def _one_stuck(*rows):
+    """stuck の 1 枠: 先の（重い）行を載せ、あとの行は「ほかにも: 符丁（1 文目）」を `what` に添える。無ければ None。
+
+    添えるのは文だけ（キーと型は先の行のまま）。hub は先の行の `level` で鳴らし、人は `what` で隠れた知らせを読める。
+    先の行が本物の止まり（`level` が yellow でない）なら今までどおりそのまま（止まりの行の文は変えない・M5 の柵）。"""
+    found = [row for row in rows if isinstance(row, dict)]
+    if not found:
+        return None
+    head = found[0]
+    if len(found) == 1 or head.get("level") != "yellow" or not isinstance(head.get("what"), str):
+        return head
+    notes = []
+    for row in found[1:]:
+        what = row.get("what") if isinstance(row.get("what"), str) else ""
+        first = what.split("。", 1)[0]
+        notes.append(f"{row.get('code')}（{first}）" if first else str(row.get("code")))
+    return {**head, "what": head["what"].rstrip("。") + "。ほかにも: " + "・".join(notes)}
 
 
 def _autoset_stuck(name, account_cfg, files, now):

@@ -350,10 +350,13 @@ def test_cli_refuses_a_connector_lane_without_asking(home, monkeypatch, capsys):
 
 def test_the_map_setting_of_the_worker_reaches_the_part(media, fake_hub, monkeypatch):
     """監査の 3: 落とすのは名前の一致だけ。`THTH_WS_MAP`（THTH と hub が同じ対応表を読む設定）は落とさない。"""
+    from thth import ws_admin
     context = _issue(media, 21)
-    monkeypatch.setenv("THTH_WS_MAP", "/srv/thth/workspaces.json")
+    # 6.2.1（監査 6.1.0 の軽い 3）: 通り道は打つたびに対応表で媒体の括りを引き直すので、本物の対応表の道を立てる。
+    table = str(ws_admin.map_path())
+    monkeypatch.setenv("THTH_WS_MAP", table)
     env = json.loads(_ask(context)["stdout"])["env"]
-    assert env["THTH_WS_MAP"] == "/srv/thth/workspaces.json" and env["THTH_WS"] == "garden"
+    assert env["THTH_WS_MAP"] == table and env["THTH_WS"] == "garden"
 
 
 def test_the_environment_gate_is_asked_first(media, fake_hub, monkeypatch):
