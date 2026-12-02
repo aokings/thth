@@ -378,6 +378,7 @@ def mark_retracted(state_dir: str, post_id: str, *, retracted_at: str,
 # （DELETE を呼んだ取り下げは戻さない）。
 ALREADY_GONE_MARK = "（媒体の画面で既に消えていた・DELETE は呼んでいない）"
 RETRACT_ALL_KEYS = RETRACT_KEYS + ("retracted_via", "retracted_credential")
+RESTORE_KEYS = ("restored_at", "restored_by", "restore_reason", "restored_from")
 
 
 def mark_restored(state_dir: str, post_id: str, *, restored_at: str, restored_by: str,

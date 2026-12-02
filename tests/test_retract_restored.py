@@ -248,5 +248,22 @@ def test_採取でまた数が読めたら知らせが消える(tmp_path, isolat
     assert rp._row(name)["recent_gone"] == []
 
 
+@pytest.mark.parametrize("done", [True, False])
+def test_人の書きかけを一緒にcommitしない(isolated_account_factory, tmp_path, capsys, done):
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    path = _posted_queue(account, **MARKED)
+    digest = _digest(capsys)
+    if done:
+        assert retract_cli.cmd_retract(_args(digest)) == 0
+    before = _origin_fm(path)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\nHUMAN DRAFT\n")
+    capsys.readouterr()
+    assert retract_cli.cmd_retract(_args(None if done else digest)) == 1
+    out = capsys.readouterr().out
+    assert ("外す記録がありません" if done else "commit していない変更") in out
+    assert _origin_fm(path) == before and "HUMAN DRAFT" in open(path, encoding="utf-8").read()
+
+
 def test_知らせは審査中に記録しないと書く():
     assert "審査" in recent_gone.message("a", "1", {})

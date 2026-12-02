@@ -471,7 +471,7 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
         half = False
         if fm and fm.get("restored_at") and not fm.get("retracted_at"):
             repo = writeback_mod.repo_toplevel(record["path"])
-            half = bool(repo) and _uncommitted(repo, record["path"])
+            half = bool(repo) and _draft_change(repo, record["path"]) == "half"
         return {"fm": fm, "row": row, "found": found, "notes": notes, "half": half,
                 "key": sorted(str(r["retracted_at"]) for r in found)}
 
@@ -554,6 +554,10 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
                 return _fail(args, 1, "確かめている間に記録が変わったので外しません。"
                                       "直し方: もう一度 thth retract --restored からやり直してください")
             fm, row = now_state["fm"], now_state["row"]
+            if fm is not None and fm.get("retracted_at") and _draft_change(repo_dir, record["path"]) != "none":
+                return _fail(args, 1, "原稿に commit していない変更があるので記録を外しません — なぜ: その変更まで一緒に "
+                                      f"commit してしまいます（{record['path']}）。直し方: 変更を commit するか退けてから"
+                                      "打ち直してください。より良く: 原稿は別の clone で直すと混ざりません")
             now = jst.now_jst()
             restored_at = jst.iso(now)
             try:
@@ -603,11 +607,29 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
     return 0
 
 
-def _uncommitted(repo_dir: str, path: str) -> bool:
-    """原稿 1 本に commit していない変更があるか（`--restored` が書いて commit の前に止まった跡）。"""
+def _draft_change(repo_dir: str, path: str) -> str:
+    """原稿 1 本の、commit していない変更の種類: `none`／`half`（`--restored` の書きかけだけ）／`other`（人の変更を含む）。
+
+    `half` は、HEAD の原稿に取り下げの印があり、本文が同じで、front-matter の差が道具の鍵だけのとき。
+    """
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo_dir))
     out = writeback_mod._run_git(repo_dir, ["status", "--porcelain", "--", rel])
-    return out.returncode == 0 and bool(out.stdout.strip())
+    if out.returncode == 0 and not out.stdout.strip():
+        return "none"
+    head = writeback_mod._run_git_bytes(repo_dir, ["cat-file", "blob", "HEAD:" + rel.replace(os.sep, "/")])
+    if out.returncode != 0 or head.returncode != 0:
+        return "other"
+    with open(path, "rb") as f:
+        new = writeback_mod._split_blob(f.read())
+    old = writeback_mod._split_blob(head.stdout)
+    keys = frozenset(sent_mod.RETRACT_ALL_KEYS + sent_mod.RESTORE_KEYS)
+    if old is None or new is None or old[1] != new[1]:
+        return "other"
+    if (writeback_mod._without_tool_keys(old[0], keys, frozenset())
+            != writeback_mod._without_tool_keys(new[0], keys, frozenset())):
+        return "other"
+    was, now = (writeback_mod._fm_value(x[0], "retracted_at") for x in (old, new))
+    return "half" if was and was[0] and now == [""] else "other"
 
 
 def _guard_refusal(account_name, account_cfg):
