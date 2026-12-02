@@ -374,6 +374,39 @@ def mark_retracted(state_dir: str, post_id: str, *, retracted_at: str,
     return p
 
 
+# `retract --already-gone` が理由の末尾に足す印。`--restored` はこの印のある記録だけを戻す
+# （DELETE を呼んだ取り下げは戻さない）。
+ALREADY_GONE_MARK = "（媒体の画面で既に消えていた・DELETE は呼んでいない）"
+RETRACT_ALL_KEYS = RETRACT_KEYS + ("retracted_via", "retracted_credential")
+
+
+def mark_restored(state_dir: str, post_id: str, *, restored_at: str, restored_by: str,
+                  restore_reason: str) -> str:
+    """取り下げの記録を `restorations` の履歴へ移す（消さない・媒体が投稿を復元したとき）。"""
+    p = path_for(state_dir, post_id)
+    with open(p, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"sent の記録が object ではありません: {p}")
+    moved = {key: data.pop(key) for key in RETRACT_ALL_KEYS if key in data}
+    history = data.get("restorations") if isinstance(data.get("restorations"), list) else []
+    data["restorations"] = history + [{**moved, "restored_at": restored_at, "restored_by": restored_by,
+                                       "restore_reason": restore_reason}]
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, p)
+    return p
+
+
+def last_restored_at(row: dict) -> str | None:
+    """最後に「復元された」と記録した時刻。無ければ None。"""
+    history = row.get("restorations")
+    last = history[-1] if isinstance(history, list) and history else None
+    return last.get("restored_at") if isinstance(last, dict) else None
+
+
 # THTH を通していない自分の投稿を `thth retract` で消した記録（11/23 masaru「自分のアカウントでしょ」）。
 # `sent/` に入れると「THTH が出したもの」（`post_ids`・board・採取）に数えられるので別の置き場。
 # 安全装置（`guard._action_rows`）は削除の 1 件として数える。

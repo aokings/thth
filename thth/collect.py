@@ -98,6 +98,13 @@ _GONE_KEEP_DAYS = 60
 _GONE_ALL_MIN = 3
 
 
+def forget_gone(state_dir: str, post_id: str, *, now) -> None:
+    """媒体が復元した投稿の「無い」の印を落とす（次の採取の回から取りに行く）。"""
+    gone = read_gone(state_dir)
+    if gone.pop(str(post_id), None) is not None:
+        write_gone(state_dir, gone, now=now)
+
+
 def _is_gone(exc) -> bool:
     """媒体が「その投稿は無い」と答えた失敗か（やり直しても変わらない 400）。
 
@@ -897,7 +904,7 @@ def _note_webhook_deletes(account_name: str, account_cfg: dict, *, now, log) -> 
     except Exception:  # noqa: BLE001 — 記録が読めなくても回の他は続ける
         return []
     keep = now - datetime.timedelta(days=recent_gone_mod.SHOW_DAYS)
-    deleted = set()
+    deleted: dict = {}          # post_id → 最後に届いた時刻（読めなければ None）
     for row in rows:
         if not isinstance(row, dict) or row.get("field") != "delete":
             continue
@@ -905,7 +912,8 @@ def _note_webhook_deletes(account_name: str, account_cfg: dict, *, now, log) -> 
         pid = value.get("id")
         received = jst.parse(row.get("received_at")) if isinstance(row.get("received_at"), str) else None
         if isinstance(pid, str) and pid and (received is None or received >= keep):
-            deleted.add(pid)
+            if deleted.get(pid) is None or (received is not None and received > deleted[pid]):
+                deleted[pid] = received
     if not deleted:
         return []
     state_dir = accounts_mod.state_dir_for(account_name)
@@ -913,6 +921,10 @@ def _note_webhook_deletes(account_name: str, account_cfg: dict, *, now, log) -> 
     for record in sent_mod.records(state_dir):
         pid = str(record.get("post_id") or "")
         if pid not in deleted or record.get("retracted_at") or record.get("reply_to"):
+            continue
+        # 復元されたあと（`retract --restored`）は、それより前の `delete` の知らせで消えたことにしない。
+        restored = jst.parse(sent_mod.last_restored_at(record))
+        if restored is not None and (deleted[pid] is None or deleted[pid] <= restored):
             continue
         posted = jst.parse(record.get("sent_at")) if isinstance(record.get("sent_at"), str) else None
         if posted is None:

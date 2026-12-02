@@ -88,6 +88,18 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     return fresh
 
 
+def forget(state_dir: str, post_id: str) -> None:
+    """媒体が復元した投稿の記録を落とす（`thth retract --restored`）。無ければ何もしない。"""
+    rows = read(state_dir)
+    if rows.pop(str(post_id), None) is None:
+        return
+    path = path_for(state_dir)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"gone": dict(sorted(rows.items()))}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
 def _hours(value) -> str:
     try:
         return f"{float(value):.0f}"
@@ -101,7 +113,8 @@ def message(account: str, post_id: str, row: dict) -> str:
             f"時間で媒体から消えました。なぜ: 媒体がこの投稿を「無い」と答えました。自分で取り下げた記録が無く、"
             f"出て間もないので、媒体に消された（スパム・規約の判定など）見込みです。理由は API では取れません。"
             f"通すには: 媒体のアプリのお知らせとアカウントの状態を見て、判定が誤りなら媒体のアプリから異議を"
-            f"出してください。見終えたら thth retract {account} {post_id} --already-gone --reason … --by … で"
+            f"出してください。審査を請求したら、結果が出るまで記録しないでください（記録すると採取が止まります）。"
+            f"戻らないと決まったら thth retract {account} {post_id} --already-gone --reason … --by … で"
             f"記録すると、この知らせは消えます。もっと良く: 同じ時刻・同じ形の投稿が続いていないかを見てください"
             f"（口座の post_jitter_minutes で出す時刻を散らせます）")
 
@@ -131,7 +144,7 @@ def stuck_row(account: str, items: list) -> dict | None:
     return {"code": CODE, "since": items[0]["gone_at"],
             "what": (f"出て {RECENT_HOURS} 時間以内の自分の投稿 {len(items)} 本が媒体から消えました（{ids}）。"
                      "媒体に消された見込みです（理由は API で取れません）"),
-            "fix": ("媒体のアプリのお知らせとアカウントの状態を見て、誤りなら異議を出す。見終えたら "
+            "fix": ("媒体のアプリのお知らせとアカウントの状態を見て、誤りなら異議を出す（審査中は記録しない）。戻らないと決まったら "
                     f"thth retract {account} <post_id> --already-gone --reason … --by … で記録すると消えます"),
             "better": "同じ時刻・同じ形の投稿が続いていないかを見る（口座の post_jitter_minutes で時刻を散らせる）",
             "level": "yellow"}

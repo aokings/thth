@@ -1308,7 +1308,7 @@ def _retract(args, account):
     MCP の `thth_retract_request` は、記録のある投稿は今までどおり一回で消す（中で口座・id・理由の
     digest を付けて呼ぶ）。記録の無い投稿は、その番号ではサーバが一段目を返すだけで消えない。
     """
-    _refuse_unread(args, "retract", {"already_gone": "--already-gone"})
+    _refuse_unread(args, "retract", {"already_gone": "--already-gone", "restored": "--restored"})
     reason = (args.reason or "").strip()
     if not reason:
         raise RemoteError("invalid_request", reason="--reason を付けてください（なぜ取り下げるかを記録します）", rc=1)
@@ -2210,9 +2210,10 @@ def register(sub) -> None:
                                      "口座を止めず、窓が空く時刻の順番待ちに並べる")
     _tell(sub, "send", "confirm", "thth.me の道: 使えない（digest はサーバがその場で突き合わせる・付けると断る）")
     _tell(sub, "send", "media_files", "thth.me の道: 手元の機械のファイル（置いてから出す）")
-    _tell(sub, "retract", None, "thth.me の道も二段・--already-gone は使えない")
+    _tell(sub, "retract", None, "thth.me の道も二段・--already-gone と --restored は使えない")
     _tell(sub, "retract", "confirm", "thth.me の道も同じ（口座・post_id・理由から作る digest）")
     _tell(sub, "retract", "already_gone", "thth.me の道では使えない（付けると断る）")
+    _tell(sub, "retract", "restored", "thth.me の道では使えない（付けると断る）")
     _tell(sub, "retract", "by", "thth.me の道: 読まない（鍵の持ち主が記録される）")
     _tell(sub, "schedule", None, "thth.me の道: --text と --at か --draft に --production を付けると予約する"
                                  "（無ければ下書きを置いて lint だけ・過去の時刻は断る）")
