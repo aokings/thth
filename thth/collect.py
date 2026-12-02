@@ -101,8 +101,12 @@ _GONE_ALL_MIN = 3
 def forget_gone(state_dir: str, post_id: str, *, now) -> None:
     """媒体が復元した投稿の「無い」の印を落とす（次の採取の回から取りに行く）。"""
     gone = read_gone(state_dir)
-    if gone.pop(str(post_id), None) is not None:
-        write_gone(state_dir, gone, now=now)
+    if gone.pop(str(post_id), None) is None:
+        return
+    failed: list = []
+    write_gone(state_dir, gone, now=now, log=failed.append)
+    if failed:
+        raise OSError(failed[0])
 
 
 def _is_gone(exc) -> bool:
@@ -931,7 +935,8 @@ def _note_webhook_deletes(account_name: str, account_cfg: dict, *, now, log) -> 
             continue
         age = (now - posted).total_seconds() / 3600.0
         if recent_gone_mod.is_recent(age):
-            candidates.append({"post_id": pid, "posted_at": record.get("sent_at"), "age_hours": age})
+            candidates.append({"post_id": pid, "posted_at": record.get("sent_at"), "age_hours": age,
+                               "seen_at": deleted[pid]})
     fresh = recent_gone_mod.note(state_dir, candidates, now=now, log=log) if candidates else []
     for pid in fresh:
         row = recent_gone_mod.read(state_dir).get(pid) or {}
@@ -1268,6 +1273,13 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 metrics = None
             else:
                 clear_gone(post_id, "insights")
+                # 審査で復元されるなどして、消えた投稿がまた読めた（board の知らせを外す）。
+                back = recent_gone_mod.read(follow_state_dir).get(str(post_id))
+                if back is not None and not back.get("back_at"):
+                    try:
+                        recent_gone_mod.mark_back(follow_state_dir, post_id, now=now)
+                    except OSError as e:  # 採取は続ける（次の刻みでまた試す）
+                        log(f"また読めた投稿の記録を書けませんでした: {post_id}（{e.__class__.__name__}）")
         if metrics is not None:
             write_insight(qf=qf, fm=fm, source=source, post_id=post_id,
                           posted_at_raw=posted_at_raw, age_hours=age_hours, marks=marks,

@@ -1063,7 +1063,7 @@ _OWN_FRONT_MATTER = (
      frozenset(), "retracted"),                                          # retract_cli
     (re.compile(r"取り下げの記録を外した: (?P<name>[^/]+) post_id .+（.+）"),
      frozenset({"retracted_at", "retracted_by", "retract_reason", "retracted_via", "retracted_credential",
-                "restored_at", "restored_by", "restore_reason"}),
+                "restored_at", "restored_by", "restore_reason", "restored_from"}),
      frozenset(), "restored"),                                           # retract_cli（--restored）
 )
 # `incident.py` が積む障害記録の commit の題（載せ直さない・断りの文を言い分ける）。

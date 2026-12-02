@@ -63,7 +63,8 @@ def test_原稿と控えの印を外し履歴と採取を戻す(isolated_account
     assert "retracted_at" not in row and row["text"]
     assert row["restorations"][0]["retract_reason"] == MARKED["retract_reason"]
     assert sent_mod.last_restored_at(row) == fm["restored_at"]
-    assert recent_gone.read(_state()) == {}                         # board の黄も戻らない
+    assert recent_gone.visible(ACCOUNT, _state(), now=now) == []    # board の黄も戻らない
+    assert MARKED["retracted_at"] in fm["restored_from"]
     assert set(collect.read_gone(_state())) == {"777"}              # 次の回から取りに行く
     done = json.loads(capsys.readouterr().out)
     assert done["restored"] is True and done["push_error"] is None
@@ -134,6 +135,117 @@ def test_復元より前の削除の知らせでは消えたことにしない(i
     assert note() == []
     rows.append({"field": "delete", "value": {"id": "555"}, "received_at": "2026-09-09T12:30:00+09:00"})
     assert note() == ["555"]                                        # 復元のあとに消えたら知らせる
+
+
+def _origin_fm(path):
+    repo = writeback.repo_toplevel(path)
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo))
+    return writeback._run_git(repo, ["show", "@{u}:" + rel]).stdout
+
+
+@pytest.mark.parametrize("with_sent", [True, False])
+@pytest.mark.parametrize("how", ["commit", "push", "kill"])
+def test_commitかpushで止まれば成功と言わず打ち直しで済む(isolated_account_factory, tmp_path, capsys,
+                                                          monkeypatch, how, with_sent):
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    path = _posted_queue(account, **MARKED)
+    if with_sent:
+        _sent_record()
+        sent_mod.mark_retracted(_state(), "555", **MARKED)
+    digest = _digest(capsys)
+    with monkeypatch.context() as m:
+        if how == "commit":
+            m.setattr(writeback, "commit_local", lambda *a, **k: (False, "index.lock"))
+        elif how == "push":
+            m.setattr(writeback, "push_committed", lambda *a, **k: (False, "届かない"))
+        else:
+            m.setattr(writeback, "commit_and_push", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        if how == "kill":
+            with pytest.raises(KeyboardInterrupt):
+                retract_cli.cmd_retract(_args(digest))
+        else:
+            assert retract_cli.cmd_retract(_args(digest)) == 1
+            assert json.loads(capsys.readouterr().out)["ok"] is False
+    if with_sent:
+        assert sent_mod.read(_state(), "555")["retracted_at"]       # 控えは残っている
+    capsys.readouterr()
+    if how == "push" and not with_sent:
+        assert writeback.sync_repo(writeback.repo_toplevel(path))[0]  # 次の同期が押し直す
+    else:
+        assert retract_cli.cmd_retract(_args(_digest(capsys))) == 0
+        assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert "restored_at: 20" in _origin_fm(path)
+    assert "retracted_at: 20" not in _origin_fm(path)
+    if with_sent:
+        row = sent_mod.read(_state(), "555")
+        assert "retracted_at" not in row and len(row["restorations"]) == 1
+
+
+def test_原稿だけに印があってもsentに履歴を残す(isolated_account_factory, tmp_path, capsys):
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    _posted_queue(account, **MARKED)
+    _sent_record()
+    assert retract_cli.cmd_retract(_args(_digest(capsys))) == 0
+    row = sent_mod.read(_state(), "555")
+    assert row["restorations"][0]["retracted_at"] == MARKED["retracted_at"]
+
+
+def test_記録を付けずに待った投稿は控えだけ直す(isolated_account_factory, tmp_path, capsys):
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    path = _posted_queue(account)
+    before = open(path, encoding="utf-8").read()
+    now = jst.now_jst()
+    recent_gone.note(_state(), [{"post_id": "555", "posted_at": "x", "age_hours": 1}], now=now)
+    gone = {}
+    collect.mark_gone(gone, "555", "insights", now)
+    collect.write_gone(_state(), gone, now=now)
+    assert retract_cli.cmd_retract(_args(_digest(capsys))) == 0
+    assert recent_gone.visible(ACCOUNT, _state(), now=now) == [] and collect.read_gone(_state()) == {}
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_控えを書けなければ記録を変えずに断る(isolated_account_factory, tmp_path, capsys, monkeypatch):
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    path = _posted_queue(account, **MARKED)
+    digest = _digest(capsys)
+    monkeypatch.setattr(collect, "forget_gone", lambda *a, **k: (_ for _ in ()).throw(OSError("満杯")))
+    assert retract_cli.cmd_retract(_args(digest)) == 1
+    assert _parse_fm(path)["retracted_at"]
+
+
+def test_forget_goneは書けなければ投げる(tmp_path, monkeypatch):
+    now = jst.now_jst()
+    gone = {}
+    collect.mark_gone(gone, "1", "insights", now)
+    collect.write_gone(str(tmp_path), gone, now=now)
+    monkeypatch.setattr(collect.os, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "満杯")))
+    with pytest.raises(OSError):
+        collect.forget_gone(str(tmp_path), "1", now=now)
+
+
+def test_また読めた投稿は古い知らせで戻らず新しく消えたら戻る(tmp_path):
+    now = datetime.datetime.fromisoformat("2026-09-09T13:00:00+09:00")
+    item = {"post_id": "1", "posted_at": "x", "age_hours": 1}
+    assert recent_gone.note(str(tmp_path), [item], now=now) == ["1"]
+    recent_gone.mark_back(str(tmp_path), "1", now=now)
+    later = now + datetime.timedelta(hours=1)
+    old = {**item, "seen_at": now - datetime.timedelta(hours=1)}
+    assert recent_gone.note(str(tmp_path), [old], now=later) == []
+    assert recent_gone.visible("a", str(tmp_path), now=later) == []
+    assert recent_gone.note(str(tmp_path), [item], now=later) == ["1"]
+    assert len(recent_gone.visible("a", str(tmp_path), now=later)) == 1
+
+
+def test_採取でまた数が読めたら知らせが消える(tmp_path, isolated_account_factory):
+    from tests import test_recent_post_gone as rp
+    account = rp._account(tmp_path, isolated_account_factory)
+    name = account["name"]
+    rp._sent(name, "5005", "2026-12-01T09:38:00+09:00")
+    rp._sent(name, "6006", "2026-12-01T09:30:00+09:00")
+    recent_gone.note(accounts.state_dir_for(name),
+                     [{"post_id": "5005", "posted_at": "x", "age_hours": 0.5}], now=rp.NOW)
+    assert rp._collect(name, rp._gone("none"))[0] == 0
+    assert rp._row(name)["recent_gone"] == []
 
 
 def test_知らせは審査中に記録しないと書く():

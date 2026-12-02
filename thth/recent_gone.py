@@ -66,8 +66,14 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     fresh = []
     for item in candidates:
         pid = str(item["post_id"])
-        if pid in rows or not is_recent(item.get("age_hours")):
+        if not is_recent(item.get("age_hours")):
             continue
+        if pid in rows:
+            # また読めたあとにもう一度消えたときだけ記録し直す（`seen_at` は Webhook の届いた時刻）。
+            back = jst.parse(rows[pid].get("back_at"))
+            seen = item.get("seen_at", now)
+            if back is None or seen is None or seen <= back:
+                continue
         rows[pid] = {"posted_at": item.get("posted_at"), "gone_at": jst.iso(now),
                      "age_hours": round(float(item["age_hours"]), 1)}
         fresh.append(pid)
@@ -88,11 +94,16 @@ def note(state_dir: str, candidates: list, *, now, log=None) -> list:
     return fresh
 
 
-def forget(state_dir: str, post_id: str) -> None:
-    """媒体が復元した投稿の記録を落とす（`thth retract --restored`）。無ければ何もしない。"""
+def mark_back(state_dir: str, post_id: str, *, now) -> None:
+    """消えた記録に「また読めた」と足す（board から外れる）。無ければ何もしない。書けなければ `OSError`。
+
+    行は残す: 前に届いた Webhook の `delete` で、もう一度「消えた」と記録しないため（`note`）。
+    """
     rows = read(state_dir)
-    if rows.pop(str(post_id), None) is None:
+    row = rows.get(str(post_id))
+    if row is None or row.get("back_at"):
         return
+    row["back_at"] = jst.iso(now)
     path = path_for(state_dir)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -126,7 +137,7 @@ def visible(account: str, state_dir: str, *, now, retracted_ids=()) -> list:
     out = []
     for pid, row in read(state_dir).items():
         gone_at = jst.parse(row.get("gone_at"))
-        if gone_at is None or gone_at < keep or pid in retracted:
+        if gone_at is None or gone_at < keep or pid in retracted or row.get("back_at"):
             continue
         out.append({"post_id": pid, "posted_at": row.get("posted_at"), "gone_at": row.get("gone_at"),
                     "age_hours": row.get("age_hours"),

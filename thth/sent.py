@@ -381,14 +381,17 @@ RETRACT_ALL_KEYS = RETRACT_KEYS + ("retracted_via", "retracted_credential")
 
 
 def mark_restored(state_dir: str, post_id: str, *, restored_at: str, restored_by: str,
-                  restore_reason: str) -> str:
-    """取り下げの記録を `restorations` の履歴へ移す（消さない・媒体が投稿を復元したとき）。"""
+                  restore_reason: str, marks: dict | None = None) -> str:
+    """取り下げの記録を `restorations` の履歴へ移す（消さない・媒体が投稿を復元したとき）。
+
+    `marks` は原稿にだけ印があったときの取り下げの項目（`sent/` に印が無ければこれを履歴に残す）。
+    """
     p = path_for(state_dir, post_id)
     with open(p, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError(f"sent の記録が object ではありません: {p}")
-    moved = {key: data.pop(key) for key in RETRACT_ALL_KEYS if key in data}
+    moved = {key: data.pop(key) for key in RETRACT_ALL_KEYS if key in data} or dict(marks or {})
     history = data.get("restorations") if isinstance(data.get("restorations"), list) else []
     data["restorations"] = history + [{**moved, "restored_at": restored_at, "restored_by": restored_by,
                                        "restore_reason": restore_reason}]
