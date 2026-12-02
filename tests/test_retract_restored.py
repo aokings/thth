@@ -267,3 +267,23 @@ def test_人の書きかけを一緒にcommitしない(isolated_account_factory,
 
 def test_知らせは審査中に記録しないと書く():
     assert "審査" in recent_gone.message("a", "1", {})
+
+
+def test_止まった書きかけに人の変更が混ざれば成功と言わない(isolated_account_factory, tmp_path, capsys, monkeypatch):
+    """監査 6.3.0 の軽い 1: commit で止まる → 人が足す → 打ち直し、で commit しないまま「外しました」と言わない。"""
+    account = _account_with_token(isolated_account_factory, tmp_path)
+    path = _posted_queue(account, **MARKED)
+    _sent_record()
+    sent_mod.mark_retracted(_state(), "555", **MARKED)
+    digest = _digest(capsys)
+    with monkeypatch.context() as m:
+        m.setattr(writeback, "commit_local", lambda *a, **k: (False, "index.lock"))
+        assert retract_cli.cmd_retract(_args(digest)) == 1
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\nHUMAN DRAFT\n")
+    capsys.readouterr()
+    digest = _digest(capsys)
+    assert retract_cli.cmd_retract(_args(digest)) == 1
+    assert "commit していない変更" in capsys.readouterr().out
+    assert sent_mod.read(_state(), "555")["retracted_at"]
+    assert "HUMAN DRAFT" not in _origin_fm(path)

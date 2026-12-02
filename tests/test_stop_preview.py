@@ -148,7 +148,7 @@ def test_待つ一覧に止めた本数を添えるのは通り道だけ(isolate
     assert "止めている下書きが 1 本" in noted.stderr
 
 
-def test_オートセットは置いた時刻を見せ_置き直されたら見せ直す(isolated_account_factory, capsys):
+def test_オートセットは置いた時刻を見せ_置き直されても取り消せる(isolated_account_factory, capsys):
     from tests.test_v620_autoset import ACCOUNT, _write
     from thth import autoset, cli
     acct = isolated_account_factory(ACCOUNT, quiet_hours=["22:00", "06:00"], min_interval_hours=2,
@@ -172,11 +172,8 @@ def test_オートセットは置いた時刻を見せ_置き直されたら見�
     data = autoset.load(ACCOUNT)
     data["items"][key]["placed_at"] = (jst.parse(row["placed_at"]) + datetime.timedelta(minutes=30)).isoformat()
     autoset._save(ACCOUNT, data)
-    rc, err = run("revoke", path, "--confirm", seen["confirm"])
-    assert rc == 1 and "confirm_mismatch" in str(err)
-    rc, again = run("revoke", path, "--dry-run")
-    assert again["confirm"] != seen["confirm"]
-    assert run("revoke", path, "--confirm", again["confirm"])[0] == 0
+    # 置き直されるのは、もうすぐ出る行。止めたい時ほど弾かれないように、取り消しは通す（監査 6.3.0 の軽い 2）。
+    assert run("revoke", path, "--confirm", seen["confirm"])[0] == 0
 
 
 def test_時刻を過ぎていればそう言う(isolated_account):

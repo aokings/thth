@@ -554,7 +554,10 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
                 return _fail(args, 1, "確かめている間に記録が変わったので外しません。"
                                       "直し方: もう一度 thth retract --restored からやり直してください")
             fm, row = now_state["fm"], now_state["row"]
-            if fm is not None and fm.get("retracted_at") and _draft_change(repo_dir, record["path"]) != "none":
+            # 前の回が commit で止まった書きかけ（half）は打ち直しで済ませるが、人の変更が混ざれば断る（監査 6.3.0 の軽い 1）。
+            change = _draft_change(repo_dir, record["path"]) if fm is not None else "none"
+            if fm is not None and (fm.get("retracted_at") and change != "none"
+                                   or fm.get("restored_at") and change not in ("none", "half")):
                 return _fail(args, 1, "原稿に commit していない変更があるので記録を外しません — なぜ: その変更まで一緒に "
                                       f"commit してしまいます（{record['path']}）。直し方: 変更を commit するか退けてから"
                                       "打ち直してください。より良く: 原稿は別の clone で直すと混ざりません")

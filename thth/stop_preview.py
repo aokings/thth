@@ -5,7 +5,7 @@
 通し（`_revoke_one` などの `dry=True`）、本文の全文・宛先・出る時刻・確認の値（`confirm`）を返す。
 `--confirm <値>` は、書く前にロックの中で同じ値を作り直し、違えば 1 本も書かない。
 確認の値に入る物: 操作と引数・原稿の並びと中身・1 段目に見せた行（宛先・送る形の本文・状態・止め・はてなの記事）・
-原稿ごとの通った／断った・オートセットの置いた時刻（見せた時刻と違う時刻に置き直されたら見せ直す）。
+原稿ごとの通った／断った・オートセットの置いた時刻（取り消しには入れない。置き直されても止められるように）。
 見込みの時刻・目安・過ぎた印は読むたびに動くので入れない。
 """
 from __future__ import annotations
@@ -66,7 +66,9 @@ def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str, ch
             raw = exc.__class__.__name__
         shown = {k: v for k, v in row(path, repo_dir).items() if k not in DRIFTS}
         rows.append([_key(path, repo_dir), raw, check(path, repo_dir) is None, shown,
-                     ((planned.get(path) or {}).get("autoset") or {}).get("placed_at")])
+                     # 取り消しには入れない: 置き直されるのはもうすぐ出る行で、止めたい時ほど弾かれる（監査 6.3.0 の軽い 2）。
+                     None if command == "revoke"
+                     else ((planned.get(path) or {}).get("autoset") or {}).get("placed_at")])
     body = json.dumps(["thth-stop-2", command, undo, sorted(args.items()), sorted(rows, key=lambda r: r[0])],
                       ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:CONFIRM_LENGTH]

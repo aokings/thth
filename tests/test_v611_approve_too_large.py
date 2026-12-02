@@ -61,6 +61,14 @@ def test_収まる1段目はそのまま返す(main_world, monkeypatch):
     assert got["truncated"] is False and json.loads(got["stdout"])["not_until_confirmed"] is True
 
 
+@pytest.mark.parametrize("command,rest", [("revoke", []), ("withdraw", []), ("hold", ["--until", "2099-12-01", "--reason", "r"])])
+def test_止める操作の大きすぎる1段目は切らずに断る(main_world, monkeypatch, command, rest):
+    _fake_run(monkeypatch, _first_stage(200))
+    with pytest.raises(ReportServiceError) as caught:
+        _call(main_world, [command, "--json", "--account", "alpha-main", *rest, "--dry-run", "--", "d0.md"])
+    assert str(caught.value.args[0]) == "first_stage_too_large"
+
+
 def test_目録に断りの文がある():
     from thth import refusal_catalog
     entry = refusal_catalog.CATALOG["approve_too_large"] if hasattr(refusal_catalog, "CATALOG") else None
