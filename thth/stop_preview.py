@@ -19,6 +19,7 @@ from . import accounts as accounts_mod
 from . import approval as approval_mod
 from . import approval_ledger
 from . import bundle as bundle_mod
+from . import jst
 from . import queuefile
 
 CONFIRM_LENGTH = 32
@@ -266,14 +267,25 @@ def row(path: str, repo_dir: str, planned=None) -> dict:
 def _replaced_holds(ok: list, args: dict) -> str:
     """止め直し（もう止めてある原稿を止める）なら、置き換える前の期限と理由を行に足し、effect に添える文を返す。"""
     held = [r for r in ok if r.get("held_until")]
+    if not held:
+        return ""
+    from . import report
+    now = jst.now_jst()
+    live, over = [], []
     for r in held:
         r["previous"] = {"until": r["held_until"], "reason": r.get("held_reason") or ""}
+        (live if report.is_held(r, now=now) else over).append(r)
+    return (_replaced_text(f"もう止めてある {len(live)} 本は、今の期限と理由を", "今の止め", live, args)
+            + _replaced_text(f"止めの期限が切れている {len(over)} 本は（今は止まっていません）、前の期限と理由を",
+                             "前の止め", over, args))
+
+
+def _replaced_text(head: str, label: str, held: list, args: dict) -> str:
     if not held:
         return ""
     shown = "、".join(f"{r['file']} は {r['held_until']} まで（{r.get('held_reason') or '理由なし'}）" for r in held[:5])
     more = f" ほか {len(held) - 5} 本（files の previous）" if len(held) > 5 else ""
-    return (f"もう止めてある {len(held)} 本は、今の期限と理由を {args.get('until')} まで（{args.get('reason')}）に"
-            f"置き換えます。今の止め: {shown}{more}。")
+    return f"{head} {args.get('until')} まで（{args.get('reason')}）に置き換えます。{label}: {shown}{more}。"
 
 
 def payload(command: str, undo: bool, args: dict, checked: list, refused: list, confirm, account,

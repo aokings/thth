@@ -375,6 +375,14 @@ def recent_posted_texts(files, *, account_name: str, media: str,
         section = queuefile.extract_section(qf.body, media, allow_empty=bool(fm.get("media") or fm.get("attachments")))
         if section:
             out.add(section.strip())
+    if any(queuefile.is_not_utf8(qf) for qf in files):
+        # 出したあとに読めなくなった原稿の本文は見えない。同じ本文を 2 度出さないよう、出した記録でも見る。
+        from . import accounts, sent as sent_mod
+        for row in sent_mod.records(accounts.state_dir_for(account_name)):
+            at = sent_mod._parse_sent_at(row.get("sent_at"))
+            text = row.get("text")
+            if at is not None and at >= cutoff and isinstance(text, str) and text.strip():
+                out.add(text.strip())
     return out
 
 

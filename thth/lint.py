@@ -205,6 +205,18 @@ def not_after_notes(fm, now=None) -> list:
     return []
 
 
+def _not_utf8(path: str) -> bool:
+    """文字として読めない（UTF-8 でない）ファイルか。開けない物は False（今までどおり下の読みが言う）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            f.read()
+    except UnicodeDecodeError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def lint_file(path: str) -> list:
     """形式検査。駄目な理由を 1 行ずつ返す（空リストなら OK）。
 
@@ -221,6 +233,8 @@ def lint_file(path: str) -> list:
     if str(path).endswith(".jsonl"):
         from . import bookmark_batch
         return bookmark_batch.lint_problems(path)
+    if _not_utf8(path):
+        return [queuefile.NOT_UTF8]
     # **スレッド連投は束として検査する**（`thth: 1` が無いとだけ言わない）。
     b, _text = _bundle_or_none(path)
     if b is not None:
@@ -577,6 +591,8 @@ def preview_file(path: str) -> str:
     **スレッド連投は段ごとに分けて出す。** 区切り行まで本文として見せると、
     **それが投稿されるように読める**（実際には送らない）。
     """
+    if _not_utf8(path):
+        raise ValueError(f"{path}: {queuefile.NOT_UTF8}")
     b, _text = _bundle_or_none(path)
     if b is not None:
         cfg = _account_cfg_or_none(b.front_matter.get("account"))

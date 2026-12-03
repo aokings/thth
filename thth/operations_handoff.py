@@ -48,7 +48,7 @@ def _account(name, cfg, now, *, allowed_names=None):
             paths = sorted(path.iterdir())
             queue_state = "available"
             # 先に全部読む（reply_to_file の指した原稿を同じ一覧から探すため）。
-            parsed = [queuefile.parse_text(entry.read_text(encoding="utf-8"), str(entry))
+            parsed = [queuefile.parse_bytes(entry.read_bytes(), str(entry))
                       for entry in paths if entry.suffix == ".md"]
             for qf in parsed:
                 fm = qf.front_matter

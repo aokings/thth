@@ -240,7 +240,7 @@ def _writeback(account_cfg, path, fields, expected_sha, delivery, account_name):
     def unchanged() -> bool:
         try:
             fm = queuefile.parse(path).front_matter
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return False
         return fm.get("approved_sha") == expected_sha and fm.get("delivery") == delivery
 
@@ -742,7 +742,7 @@ def resolve(account_name, account_cfg, state_dir, record, decision, post_id, *, 
         raise ResolveRefused("seq_mismatch")
     try:
         qf = queuefile.parse(path)
-    except (OSError, TypeError):
+    except (OSError, TypeError, UnicodeDecodeError):
         raise ResolveRefused("text_mismatch_before_writeback") from None
     fm = qf.front_matter
     if qf.malformed or fm.get("approved_sha") != record.get("approved_fingerprint") or fm.get("delivery") != delivery:

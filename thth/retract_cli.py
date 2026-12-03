@@ -555,9 +555,12 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
                                       "直し方: もう一度 thth retract --restored からやり直してください")
             fm, row = now_state["fm"], now_state["row"]
             # 前の回が commit で止まった書きかけ（half）は打ち直しで済ませるが、人の変更が混ざれば断る（監査 6.3.0 の軽い 1）。
+            # 外し終えた原稿（履歴の行にも commit 済みの原稿にも取り下げの印が無い）は、この 2 段目では commit しないので、
+            # 人の書きかけがあっても通す。履歴の行の無い（queue だけの）口座の書きかけは commit 済みの印で見分ける。
             change = _draft_change(repo_dir, record["path"]) if fm is not None else "none"
             if fm is not None and (fm.get("retracted_at") and change != "none"
-                                   or fm.get("restored_at") and change not in ("none", "half")):
+                                   or fm.get("restored_at") and change not in ("none", "half")
+                                   and (row and row.get("retracted_at") or _head_retracted(repo_dir, record["path"]))):
                 return _fail(args, 1, "原稿に commit していない変更があるので記録を外しません — なぜ: その変更まで一緒に "
                                       f"commit してしまいます（{record['path']}）。直し方: 変更を commit するか退けてから"
                                       "打ち直してください。より良く: 原稿は別の clone で直すと混ざりません")
@@ -608,6 +611,16 @@ def _restore(args, account_cfg, token, record, post_id, *, reason, by) -> int:
         for path in wrote:
             print(f"  記録を履歴へ移しました: {path}")
     return 0
+
+
+def _head_retracted(repo_dir: str, path: str) -> bool:
+    """commit 済みの原稿（HEAD）にまだ取り下げの印があるか。読めなければ True（まだあるものとして断る側）。"""
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo_dir))
+    head = writeback_mod._run_git_bytes(repo_dir, ["cat-file", "blob", "HEAD:" + rel.replace(os.sep, "/")])
+    found = writeback_mod._split_blob(head.stdout) if head.returncode == 0 else None
+    if found is None:
+        return True
+    return any(writeback_mod._fm_value(found[0], "retracted_at"))
 
 
 def _draft_change(repo_dir: str, path: str) -> str:
@@ -672,7 +685,10 @@ def _do_retract(args, account_cfg, adapter_cls, token, record, post_id, *,
                 rel_path = os.path.relpath(os.path.realpath(record["path"]),
                                            os.path.realpath(repo_dir))
                 # 同期したあとにもう一度見る（別 clone で既に取り下げられていないか）。
-                fm_now = queuefile.parse(record["path"]).front_matter
+                try:
+                    fm_now = queuefile.parse(record["path"]).front_matter
+                except UnicodeDecodeError:
+                    return _fail(args, 1, f"取り下げません（{record['path']}）: {queuefile.NOT_UTF8}")
                 if fm_now.get("retracted_at"):
                     return _fail(args, 1, f"post_id {post_id} は既に取り下げ済みです"
                                           f"（{fm_now.get('retracted_at')}）")

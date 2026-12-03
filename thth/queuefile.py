@@ -168,6 +168,28 @@ def parse(path: str) -> QueueFile:
     return parse_text(text, path)
 
 
+# 文字として読めない（UTF-8 でない）原稿の `parse_error`。**この 1 本だけ**型外として扱い、ほかの原稿を止めない。
+NOT_UTF8 = ("not_utf8: 原稿を UTF-8 の文字として読めません。なぜ: 本文も承認も確かめられないので、この 1 本は公開しません。"
+            "通すには: UTF-8 で保存し直して commit・push してください（原稿でないファイルなら queue の外へ移してください）。"
+            "もっと良く: 保存したら thth lint に通してから push すると、ここで止まりません")
+
+
+def parse_bytes(raw: bytes, path: str) -> QueueFile:
+    """読んだバイト列から組み立てる。UTF-8 でなければ malformed（頭は空・`parse_error` に `NOT_UTF8`）。
+
+    **頭（front_matter）を推し量って埋めない**——status や account が入ると、公開の経路が読めない原稿を使いうる。
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return QueueFile(path=path, malformed=True, front_matter={}, body="", parse_error=NOT_UTF8)
+    return parse_text(text, path)
+
+
+def is_not_utf8(qf) -> bool:
+    return qf.malformed and qf.parse_error == NOT_UTF8
+
+
 def parse_text(text: str, path: str) -> QueueFile:
     """既に読んである中身から組み立てる（`parse()` の中身）。
 

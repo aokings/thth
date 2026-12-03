@@ -659,7 +659,7 @@ def _with_bundle_posts(files: list, account_name: str, account_cfg: dict, *,
         try:
             with open(qf.path, encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         if not bundle_mod.is_bundle_text(text):
             continue

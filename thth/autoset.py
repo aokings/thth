@@ -896,6 +896,7 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
     決まらないなど）には枠を取らせない（行は `blocked` に理由だけを持つ）。遅れに数えるのは止められていない行
     だけで、置き直すのは時刻を過ぎた（遅れた）行と、その返信だけ。束の全部を置き直すのは `--replace`（force）。
     """
+    from . import queuefile
     if account_problem(account_cfg) is not None:
         return []
     now = jst.to_jst(now)
@@ -905,6 +906,8 @@ def maintain(account: str, account_cfg: dict, files, *, now, force: bool = False
         before = json.dumps(data["items"], sort_keys=True)
         open_items = _open_autoset(files, account)
         live = {key for _qf, key, _spec in open_items}
+        # 文字として読めない（UTF-8 でない）原稿は、出たのか取り消したのか言えない。行も枠もそのまま残す。
+        live |= {key_of(qf.path) for qf in files if queuefile.is_not_utf8(qf)}
         # 出た・取り消した・閉じた原稿の行は外す（ほかの行は動かさない）。
         data["items"] = {k: v for k, v in data["items"].items() if k in live}
         view = select_view(files, account, account_cfg, now) if open_items else None

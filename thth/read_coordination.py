@@ -40,7 +40,8 @@ def names(args, command):
                 path=Path(cli._resolve_repo_path(value))
                 paths=path.rglob('*.md') if path.is_dir() else [path]
                 for leaf in paths:
-                    name=queuefile.parse(str(leaf)).front_matter.get('account')
+                    try:name=queuefile.parse(str(leaf)).front_matter.get('account')
+                    except UnicodeDecodeError:continue
                     if accounts.name_is_safe(name):result.append(name)
             except (OSError,ValueError):pass
         return result

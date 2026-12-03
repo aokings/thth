@@ -16,6 +16,7 @@ from . import incident as incident_mod
 from . import lock as lock_mod
 from . import maintain as maintain_mod
 from . import post_gate as post_gate_mod
+from . import queue_unreadable as queue_unreadable_mod
 from . import recent_gone as recent_gone_mod
 from . import selfupdate as selfupdate_mod
 from . import sent as sent_mod
@@ -795,7 +796,9 @@ def board_summary(now=None) -> dict:
                                 recent_gone_mod.stuck_row(name, recent_gone),
                                 post_gate_mod.stuck_row(name, gate_held),
                                 # 6.2.0: オートセットの出し切り日を過ぎた／置き切れない見込み（`level: yellow`・止まりではない）。
-                                _autoset_stuck(name, account_cfg, files, now)),
+                                _autoset_stuck(name, account_cfg, files, now),
+                                # UTF-8 でない原稿（その 1 本だけ出さない・`level: yellow`・止まりではない）。
+                                queue_unreadable_mod.stuck_row(name, files)),
             # 6.1.2: 関門で待たせている予約（`{"file","reason","next_at","since"}`・止まりではない）。
             "gate_held": gate_held,
             # 6.1.2: 次に用のある時刻の控え（`state/<口座>/next.json`・見回りが読む）。無ければ None。

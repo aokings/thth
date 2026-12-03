@@ -113,7 +113,8 @@ def list_queue_files(account_cfg: dict, *, tree_sha: str | None) -> list:
         # 同じ事実を見る。
         with open(path, "rb") as f:
             raw = f.read()
-        out.append(queuefile.parse_text(raw.decode("utf-8"), path))
+        # UTF-8 でない 1 本で口座の公開も board も落とさない（その 1 本だけ型外・`queue_unreadable` が名指しする）。
+        out.append(queuefile.parse_bytes(raw, path))
         disk.append((path, raw))
     # 照合は全部読んでから 1 回で（git の回数を原稿の数に比例させない）。
     verdicts = writeback.matches_synced_commit_many(repo_dir, disk, tree_sha=tree_sha)
@@ -154,6 +155,13 @@ def last_post_at(files, account_name: str):
             continue
         if latest is None or posted_at > latest:
             latest = posted_at
+    if any(queuefile.is_not_utf8(qf) for qf in files):
+        # 出したあとに読めなくなった原稿の `posted_at` は見えない。間隔を縮めて出さないよう、出した記録でも数える
+        # （返信は数えない。読めない原稿のある間だけ、同席の `thth send` の分も数える＝待つ側に倒す）。
+        for row in sent_mod.records(accounts_mod.state_dir_for(account_name)):
+            at = sent_mod._parse_sent_at(row.get("sent_at"))
+            if at is not None and not row.get("reply_to") and (latest is None or at > latest):
+                latest = at
     return latest
 
 
@@ -1260,7 +1268,7 @@ def _current_fingerprint(path: str, media: str,
     """
     try:
         current_qf = queuefile.parse(path)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     if current_qf.malformed:
         return None
@@ -1323,7 +1331,7 @@ def _mismatch_fields(path: str, media: str, expected_components: dict,
     """
     try:
         current_qf = queuefile.parse(path)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ["file_unreadable"]
     if current_qf.malformed:
         return ["file_unreadable"]
