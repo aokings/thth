@@ -74,7 +74,8 @@ def _account(name, cfg, now, *, allowed_names=None):
                         counts["waiting_reply"] += 1
                         continue
                     at = jst.parse(fm.get("publish_at"))
-                    if at and now - at > datetime.timedelta(hours=report.OVERDUE_HOURS):
+                    if at and (now - report._overdue_from(qf, at, name, cfg)
+                               > datetime.timedelta(hours=report.OVERDUE_HOURS)):
                         counts["overdue"] += 1
                 if status == "posted":
                     at = jst.parse(fm.get("posted_at"))

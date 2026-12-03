@@ -166,6 +166,13 @@ def queue_summary(account_name: str | None, now=None) -> dict:
 OVERDUE_HOURS = 1.0
 
 
+def _overdue_from(qf, publish_at, name: str, account_cfg: dict):
+    """時刻超過を数え始める時刻（揺らぎの目安が予定より後なら目安から・監査 6.1.1 の軽い 7）。"""
+    from . import post_jitter
+    return max(publish_at, post_jitter.estimate(qf.path, publish_at, account_name=name, account_cfg=account_cfg,
+                                                front_matter=qf.front_matter))
+
+
 def _needs_review_detail(files, *, account_name: str, account_cfg: dict, now,
                          held_out: list | None = None) -> list:
     """`select.select_one()` が拾った要確認（`approval_stale`・`stale`・`approved`
@@ -220,7 +227,7 @@ def _needs_review_detail(files, *, account_name: str, account_cfg: dict, now,
             publish_at = queuefile.parse_publish_at(raw)
         except ValueError:
             continue
-        if now - publish_at <= datetime.timedelta(hours=OVERDUE_HOURS):
+        if now - _overdue_from(qf, publish_at, account_name, account_cfg) <= datetime.timedelta(hours=OVERDUE_HOURS):
             continue
         # **select が選ぶはずのものでも外さない。** board は投稿しないので、
         # 「次の実行で出るはず」は保証ではない。1 時間以上遅れているなら、その

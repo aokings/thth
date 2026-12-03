@@ -16,8 +16,10 @@ import datetime
 import json
 import os
 
-from tests.conftest import make_queue_text, parse_verified
-from thth import account_settings, cli, post_jitter, queuefile
+import pytest
+
+from tests.conftest import make_queue_text, parse_verified, write_queue_file
+from thth import account_settings, accounts, cli, post_jitter, queuefile
 from thth import select as select_mod
 
 ACCOUNT = "nigamilab-threads"
@@ -314,3 +316,57 @@ def test_夜の始まりの直前へずらさない():
     for name in (f"p{i:03d}.md" for i in range(300)):
         got = post_jitter.estimate(name, at, account_name=ACCOUNT, account_cfg=CFG)
         assert not select_mod.in_quiet_hours(got + post_jitter.TIMER_STEP, CFG["quiet_hours"]), name
+
+
+# ------------------------------------------------------------------ 監査 6.1.1 の軽い 7・8
+
+WIDE = {**CFG, "post_jitter_minutes": 60}
+
+
+def test_時刻超過は揺らぎの目安から数える(isolated_account_factory):
+    from thth import morning, operations_handoff, report
+    account = isolated_account_factory(production=True, quiet_hours=["22:00", "06:00"], min_interval_hours=0,
+                                       post_jitter_minutes=60)
+    name = _name_with(lambda m: m == 60, account=account["name"], width=60)
+    write_queue_file(account["queue_dir"], name, fm_overrides={"account": account["name"], "status": "approved",
+                                                               "publish_at": PUBLISH})
+    for minutes, late in ((63, False), (119, False), (122, True)):
+        now = PUBLISH_AT + datetime.timedelta(minutes=minutes)
+        row = next(r for r in report.board_summary(now=now)["accounts"] if r["account"] == account["name"])
+        assert bool([x for x in row["needs_review"] if x["file"] == name]) is late, minutes
+        assert morning._overdue_rows(account["name"], now)["n"] == int(late), minutes
+        got = operations_handoff._account(account["name"], accounts.load_account(account["name"]), now)
+        assert got["queue"]["counts"]["overdue"] == int(late), minutes
+
+
+@pytest.mark.parametrize("offset,minutes,want", [
+    (60, 30, "承認してもすぐには出ません"), (60, 61, "承認するとすぐ出ます"),
+    (-60, -30, "承認するとすぐ出ます"), (-60, -61, None)])
+def test_承認の1段目の注意は揺らぎの目安を見る(monkeypatch, offset, minutes, want):
+    monkeypatch.setattr(cli.jst, "now_jst", lambda: PUBLISH_AT + datetime.timedelta(minutes=minutes))
+    name = _name_with(lambda m: m == offset, width=60)
+    fm = {"publish_at": PUBLISH, "account": ACCOUNT}
+    got = cli._late_warning(fm, WIDE, path="/q/" + name)
+    assert (got is None) if want is None else want in got
+    if (offset, minutes) == (60, 30):
+        assert "2026-12-01 11:30" in got
+    # 揺らさない原稿（出さない期限つき）は予定時刻のまま。
+    plain = cli._late_warning({**fm, "not_after": "2026-12-05T10:30:00+09:00"}, WIDE, path="/q/" + name)
+    assert ("承認するとすぐ出ます" in (plain or "")) is (minutes > 0)
+
+
+def test_予定時刻の前の告知は記事がまだならすぐ出ますと言わない(monkeypatch):
+    monkeypatch.setattr(cli.jst, "now_jst", lambda: PUBLISH_AT - datetime.timedelta(minutes=30))
+    name = _name_with(lambda m: m == -60, width=60)
+    fm = {"publish_at": PUBLISH, "account": ACCOUNT}
+    assert cli._late_warning(fm, WIDE, {"url": None, "line": "記事を待つ"}, path="/q/" + name) is None
+
+
+def test_承認の1段目の準備は原稿の名で目安を出す(isolated_account_factory, monkeypatch):
+    account = isolated_account_factory(post_jitter_minutes=60)
+    monkeypatch.setattr(cli.jst, "now_jst", lambda: PUBLISH_AT + datetime.timedelta(minutes=30))
+    name = _name_with(lambda m: m == 60, account=account["name"], width=60)
+    path = write_queue_file(account["queue_dir"], name, fm_overrides={
+        "account": account["name"], "status": "draft", "approved_sha": None, "publish_at": PUBLISH})
+    one, problem = cli._prepare_one(path)
+    assert problem is None and "承認してもすぐには出ません" in one["warning"] and "11:30" in one["warning"]

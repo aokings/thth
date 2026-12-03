@@ -738,10 +738,11 @@ def overdue_hours(row, now, *, held=None):
     # 名前は `_waiting_rows()` が「返信待ち」として出す。
     if row.get("reply_to_unresolved"):
         return None
-    elapsed = (now - at).total_seconds() / 3600.0
-    if elapsed <= report_mod.OVERDUE_HOURS:
+    # 揺らぎの目安が予定より後なら、目安から 1 時間を過ぎるまで超過と言わない（監査 6.1.1 の軽い 7）。
+    start = max(at, jst.parse(row.get("post_at_estimate")) or at)
+    if (now - start).total_seconds() / 3600.0 <= report_mod.OVERDUE_HOURS:
         return None
-    return round(elapsed, 1)
+    return round((now - at).total_seconds() / 3600.0, 1)
 
 
 def _overdue_rows(name, now):
