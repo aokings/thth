@@ -5,7 +5,8 @@
 通し（`_revoke_one` などの `dry=True`）、本文の全文・宛先・出る時刻・確認の値（`confirm`）を返す。
 `--confirm <値>` は、書く前にロックの中で同じ値を作り直し、違えば 1 本も書かない。
 確認の値に入る物: 操作と引数・原稿の並びと中身・1 段目に見せた行（宛先・送る形の本文・状態・止め・はてなの記事）・
-原稿ごとの通った／断った・オートセットの置いた時刻（取り消しには入れない。置き直されても止められるように）。
+原稿ごとの通った／断った・オートセットの置いた時刻と SNS の添付の中身（この 2 つは取り消しには入れない。置き直されても
+差し替わっても止められるように）。
 見込みの時刻・目安・過ぎた印は読むたびに動くので入れない。
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ from . import accounts as accounts_mod
 from . import approval as approval_mod
 from . import approval_ledger
 from . import bundle as bundle_mod
+from . import jst
 from . import queuefile
 
 CONFIRM_LENGTH = 32
@@ -51,14 +53,75 @@ def _read(path):
 DRIFTS = ("when", "past", "post_at_estimate", "autoset")   # 読むたびに動く欄（確認の値に入れない）
 
 
-def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str, check) -> str:
-    """見せた中身の指紋（`repo_dir` のロックの中・同期のあとで呼ぶ）。
+def _attached_files(posts) -> list:
+    """SNS の添付で手元のファイルを指す欄（画像・動画・サムネイル・字幕）。URL の欄（link・quote など）は入れない。"""
+    out = set()
+    for fm in posts:
+        for block, keys in (("media", ("file", "thumbnail_file")), ("attachments", ("thumbnail_file",)),
+                            ("captions", ("file",))):
+            for item in fm.get(block) if isinstance(fm.get(block), list) else []:
+                out.update(item[k] for k in keys if isinstance(item, dict) and isinstance(item.get(k), str))
+    return sorted(out)
+
+
+def attached_shas(path: str, repo_dir: str) -> list:
+    """`[[添付のファイル, 中身の sha256], …]`。読めなければ sha の代わりに例外の名（読めなくても止められる）。
+
+    公開のときと同じ所（口座の repo_dir）を、公開のときと同じ開き方（symlink をたどらない・普通のファイルだけ）で
+    読む。外へは取りに行かない（URL の形の値はパスとして断られる）。"""
+    from . import media as media_mod
+    try:
+        _raw, fm, b, _qf = _read(path)
+    except (OSError, ValueError):
+        return []
+    files = _attached_files([fm] + [p for p in (b.posts if b is not None else []) if isinstance(p, dict)])
+    if not files:
+        return []
+    root = repo_dir
+    try:
+        root = accounts_mod.load_account(fm.get("account")).get("repo_dir") or repo_dir
+    except Exception:  # noqa: BLE001 — 口座を読めなければ原稿の repo で読む
+        pass
+    try:
+        root_fd = media_mod._open_dir(os.path.realpath(root))
+    except Exception as exc:  # noqa: BLE001
+        return [[name, exc.__class__.__name__] for name in files]
+    out = []
+    try:
+        for name in files:
+            try:
+                fd = media_mod._open_file(root_fd, name)
+                try:
+                    digest = hashlib.sha256()
+                    while data := os.read(fd, 1024 * 1024):
+                        digest.update(data)
+                finally:
+                    os.close(fd)
+                out.append([name, digest.hexdigest()])
+            except Exception as exc:  # noqa: BLE001
+                out.append([name, exc.__class__.__name__])
+    finally:
+        os.close(root_fd)
+    return out
+
+
+def planned_rows(paths) -> dict:
+    """原稿のパス → schedule の行。queue の数えは重いので、1 段目はこれを 1 回だけ作って使い回す。"""
+    approval_ledger._LOAD_CACHE.clear()
+    return _schedule_rows(_fms(paths))
+
+
+def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str, check, planned=None) -> str:
+    """見せた中身の指紋（`repo_dir` のロックの中・同期のあとで呼ぶ）。`planned` は `planned_rows` の答え（1 段目が渡す）。
 
     1 段目の行（宛先・媒体・送る形の本文・はてなの記事の指紋）と、原稿ごとの通った・断ったも入る。1 段目で断って
     見せていない原稿が、2 段目で通るようになっていても書かない（監査 12/3 の M1）。"""
     approval_ledger._LOAD_CACHE.clear()
     rows = []
-    planned = _schedule_rows([(p, fm) for p, fm in _fms(paths) if fm.get("publish_by")])
+    if command == "revoke":
+        planned = {}   # 取り消しの値は置いた時刻を見ない（下）ので、数えない
+    elif planned is None:
+        planned = _schedule_rows([(p, fm) for p, fm in _fms(paths) if fm.get("publish_by")])
     for path in paths:
         try:
             raw = hashlib.sha256(_read(path)[0].encode("utf-8")).hexdigest()
@@ -68,7 +131,10 @@ def confirm_value(command: str, undo: bool, args: dict, paths, repo_dir: str, ch
         rows.append([_key(path, repo_dir), raw, check(path, repo_dir) is None, shown,
                      # 取り消しには入れない: 置き直されるのはもうすぐ出る行で、止めたい時ほど弾かれる（監査 6.3.0 の軽い 2）。
                      None if command == "revoke"
-                     else ((planned.get(path) or {}).get("autoset") or {}).get("placed_at")])
+                     else ((planned.get(path) or {}).get("autoset") or {}).get("placed_at"),
+                     # 添付の中身も取り消しには入れない: 差し替わった原稿こそ止めたい。差し替わった添付は承認の指紋と
+                     # 合わないので、取り消さなくても出ない（入れても守れる物が増えず、止めるのが 1 手遅れるだけ）。
+                     None if command == "revoke" else attached_shas(path, repo_dir)])
     body = json.dumps(["thth-stop-2", command, undo, sorted(args.items()), sorted(rows, key=lambda r: r[0])],
                       ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:CONFIRM_LENGTH]
@@ -198,13 +264,39 @@ def row(path: str, repo_dir: str, planned=None) -> dict:
     return out
 
 
-def payload(command: str, undo: bool, args: dict, by_repo: dict, checked: list, refused: list, confirm, account) -> dict:
-    """1 段目の答え。`checked` は (path, repo_dir)、`refused` は (path, 理由)。"""
-    planned = _schedule_rows(_fms([p for p, _r in checked]))
+def _replaced_holds(ok: list, args: dict) -> str:
+    """止め直し（もう止めてある原稿を止める）なら、置き換える前の期限と理由を行に足し、effect に添える文を返す。"""
+    held = [r for r in ok if r.get("held_until")]
+    if not held:
+        return ""
+    from . import report
+    now = jst.now_jst()
+    live, over = [], []
+    for r in held:
+        r["previous"] = {"until": r["held_until"], "reason": r.get("held_reason") or ""}
+        (live if report.is_held(r, now=now) else over).append(r)
+    return (_replaced_text(f"もう止めてある {len(live)} 本は、今の期限と理由を", "今の止め", live, args)
+            + _replaced_text(f"止めの期限が切れている {len(over)} 本は（今は止まっていません）、前の期限と理由を",
+                             "前の止め", over, args))
+
+
+def _replaced_text(head: str, label: str, held: list, args: dict) -> str:
+    if not held:
+        return ""
+    shown = "、".join(f"{r['file']} は {r['held_until']} まで（{r.get('held_reason') or '理由なし'}）" for r in held[:5])
+    more = f" ほか {len(held) - 5} 本（files の previous）" if len(held) > 5 else ""
+    return f"{head} {args.get('until')} まで（{args.get('reason')}）に置き換えます。{label}: {shown}{more}。"
+
+
+def payload(command: str, undo: bool, args: dict, checked: list, refused: list, confirm, account,
+            planned=None) -> dict:
+    """1 段目の答え。`checked` は (path, repo_dir)、`refused` は (path, 理由)、`planned` は `planned_rows` の答え。"""
+    planned = planned or {}
     ok = [row(path, repo_dir, planned.get(path)) for path, repo_dir in checked]
+    effect = EFFECTS[(command, undo)] + (_replaced_holds(ok, args) if command == "hold" and not undo else "")
     accounts = {r.get("account") for r in ok if r.get("account")}
     return {"status": "confirm_required" if ok else "refused", "command": command, "dry_run": True, "undo": undo,
-            "not_until_confirmed": True, "effect": EFFECTS[(command, undo)],
+            "not_until_confirmed": True, "effect": effect,
             "account": account or (accounts.pop() if len(accounts) == 1 else None), "count": len(ok),
             **{k: v for k, v in args.items() if k != "only_account"},
             "files": ok, "refused": [{"file": os.path.basename(p), "reason": r} for p, r in refused],

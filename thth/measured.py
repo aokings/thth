@@ -187,7 +187,7 @@ def _form_state(queue_dir: str, file_name: str | None) -> tuple:
     path = os.path.join(queue_dir, base)
     try:
         qf = queuefile_mod.parse(path)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return (None, False)
     if qf.malformed:
         return (None, False)

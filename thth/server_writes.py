@@ -162,7 +162,7 @@ def _rows(cfg, account):
         for name in sorted(os.listdir(fd)):
             if not name.endswith('.md'): continue
             raw = server_files.read_at(fd, name)
-            q = queuefile.parse_text(raw.decode(), str(directory/name))
+            q = queuefile.parse_bytes(raw, str(directory/name))
             if q.malformed or q.front_matter.get('account') != account: continue
             verified = writeback.matches_synced_commit(str(repo), str(directory/name), tree_sha=tree, disk_bytes=raw)
             rows.append((name, raw, q, verified))

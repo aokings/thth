@@ -287,7 +287,7 @@ def _publish_finished(account_name, account_cfg, state_dir, record, adapter, *,
         return stop("finished_fingerprint_mismatch", "repo を同期できないので原稿と照らせません")
     try:
         qf = queuefile.parse(raw)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         qf = None
     if (qf is None or qf.malformed or qf.get("status") != "approved" or qf.get("revoked_at")
             or qf.get("post_id")
@@ -410,7 +410,7 @@ def record_published(account_name: str, account_cfg: dict, state_dir: str, recor
         return False, "repo_sync_failed"
     try:
         qf = queuefile.parse(raw)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         qf = None
     fm = qf.front_matter if qf is not None and not qf.malformed else {}
     if fm.get("post_id") == post_id and fm.get("status") == "posted":

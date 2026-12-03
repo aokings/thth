@@ -75,7 +75,7 @@ def due_bundles(account_cfg: dict, *, now, tree_sha) -> list:
         try:
             with open(qf.path, encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         if not bundle_mod.is_bundle_text(text):
             continue
@@ -128,7 +128,7 @@ def pending_bundles(account_cfg: dict, *, tree_sha, with_started: bool = False) 
         try:
             with open(qf.path, encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         if not bundle_mod.is_bundle_text(text):
             continue
@@ -304,7 +304,10 @@ def _locked_step(account_name, account_cfg, rel_path, repo_dir, state_dir, *,
         return StepResult("skipped", None,
                            "原稿が同期した commit と一致しません（unverified_content）")
 
-    text = raw.decode("utf-8")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return StepResult("skipped", None, queuefile.NOT_UTF8)
     b = bundle_mod.parse_text(text, path)
     problems = bundle_mod.check(b, account_cfg=account_cfg)
     hard = [p for p in problems if not p.startswith("warning:")]
@@ -640,7 +643,7 @@ def _locked_step(account_name, account_cfg, rel_path, repo_dir, state_dir, *,
         try:
             with open(path, encoding="utf-8") as f:
                 current = f.read()
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             mismatch["why"] = f"取り込みのあと原稿を読めません: {e}"
             return False
         after = bundle_mod.parse_text(current, path)
