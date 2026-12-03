@@ -16,8 +16,8 @@ from tests.test_v21b_approved_writes import _account_with_token, _posted_queue, 
 from tests.test_v620_autoset import acct  # noqa: F401 — fixture
 from tests import test_v620_autoset as ta
 from tests.test_v620_backlog import NOW, _Media, _place, _place_bundle, _throw
-from thth import (accounts, autoset, bundle, core, jst, lint, measured, operations_handoff, queuefile,
-                  queue_unreadable, recent_gone, report, retract_cli, sent as sent_mod, stop_preview, threadthrow,
+from thth import (accounts, approval, autoset, bundle, core, jst, lint, measured, operations_handoff, queuefile,
+                  queue_unreadable, recent_gone, report, retract_cli, select, sent as sent_mod, stop_preview, tags, threadthrow,
                   unanswered, writeback)
 
 BAD = "---\nthth: 1\naccount: {account}\nstatus: approved\napproved_sha: x\npublish_at: 2026-09-09T09:00:00+09:00\n---\n\n## threads\n\n読めない本文\n"
@@ -335,3 +335,121 @@ def test_見る命令は1本読めなくても同じ場所のほかの原稿の�
     monkeypatch.setattr(cli, "_resolve_repo_path", lambda value, *_a: value)
     args = argparse.Namespace(command="lint", file=account["queue_dir"], account=None)
     assert read_coordination.names(args, "lint") == [account["name"]]
+
+
+# ---- 6.3.0 のあとの残り: 間隔の数え方と、タグを足して出した本文の照合 ----
+
+def _send(account, media, text, at):
+    media.at = at
+    digest = approval.compute_send_digest(account=account["name"], text=text, reply_to=None, topic=None)
+    got = core.send_once(account["name"], text=text, confirm=digest, production_flag=True,
+                         adapter_factory=lambda *_: media, now=at, log=lambda *_: None)
+    assert got.exit_code == 0 and got.post_id, got
+    return got.post_id
+
+
+def _files(account):
+    cfg = accounts.load_account(account["name"])
+    return core.list_queue_files(cfg, tree_sha=writeback.upstream_sha(cfg["repo_dir"]))
+
+
+def test_読めない原稿があってもその場の投稿は最短の間隔に数えない(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=3, quiet_hours=None)
+    _bad(account)
+    media = _Media()
+    _send(account, media, "その場の 1 本です。", NOW)
+    assert sent_mod.records(accounts.state_dir_for(account["name"]))
+    _place(account, "b.md")
+    _throw(account, media, NOW + datetime.timedelta(hours=1))
+    assert [t for t, _r in media.calls] == ["その場の 1 本です。", "b.md の本文です。"]
+
+
+def test_原稿から出した分はその場の投稿があとにあっても間隔に数える(isolated_account_factory):
+    account = isolated_account_factory(production=True, min_interval_hours=3, quiet_hours=None)
+    first = _place(account, "a.md")
+    media = _Media()
+    _throw(account, media, NOW)
+    _break(first)
+    _send(account, media, "その場の 1 本です。", NOW + datetime.timedelta(hours=3, minutes=30))
+    assert core.last_post_at(_files(account), account["name"]) == NOW
+
+
+@pytest.mark.parametrize("spoil", ["行が無い", "読めない", "原稿の名もある", "失敗の行"])
+def test_その場の投稿と言い切れなければ間隔に数える(isolated_account_factory, spoil):
+    account = isolated_account_factory(production=True, min_interval_hours=3, quiet_hours=None)
+    _bad(account)
+    post_id = _send(account, _Media(), "その場の 1 本です。", NOW)
+    state = accounts.state_dir_for(account["name"])
+    path, = [os.path.join(state, n) for n in os.listdir(state) if n.startswith("runs-")]
+    with open(path, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    mine, = [r for r in rows if r.get("post_id") == post_id]
+    assert core.last_post_at(_files(account), account["name"]) is None
+    if spoil == "行が無い":
+        rows = []
+    elif spoil == "原稿の名もある":
+        rows.append({**mine, "file": "x.md"})
+    elif spoil == "失敗の行":
+        mine["status"] = "error"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows) + ("{\n" if spoil == "読めない" else ""))
+    assert core.last_post_at(_files(account), account["name"]) == NOW
+
+
+def _sent_row(account, text, **extra):
+    sent_mod.write(accounts.state_dir_for(account["name"]), post_id="777", text=text, body_hash="h",
+                   sent_at=jst.iso(NOW - datetime.timedelta(hours=2)), **extra)
+
+
+def _recent(account, media):
+    return select.recent_posted_texts(_files(account), account_name=account["name"], media=media, now=NOW)
+
+
+@pytest.mark.parametrize("media", ["bluesky", "mastodon"])
+def test_タグを足して出した本文は足す前の本文とも照らす(account, media):
+    _bad(account)
+    sent_text = tags.prepared(media, "本文です。\n2 行目。\n", "珈琲", hashtags=True)
+    assert sent_text.endswith("\n#珈琲")
+    _sent_row(account, sent_text)
+    assert "本文です。\n2 行目。" in _recent(account, media)
+    assert tags.without_appended(media, "本文 #珈琲") is None
+    assert tags.without_appended(media, "本文\n#a #b") is None
+    assert tags.without_appended("threads", sent_text) is None
+
+
+def test_タグを足して出した同じ本文は読めなくなっても2度出さない(isolated_account_factory):
+    account = isolated_account_factory(name="m", media="mastodon", production=True, min_interval_hours=0,
+                                       quiet_hours=None, hashtags=True)
+    _bad(account)
+    _sent_row(account, "本文です。\n#珈琲")
+    cfg = accounts.load_account("m")
+    fm = {"account": "m", "publish_at": jst.iso(NOW - datetime.timedelta(minutes=5)), "status": "approved",
+          "topic": "珈琲"}
+    sha = approval.compute_queue_sha(fm, section=approval.effective_section("本文です。", cfg, "珈琲"), account="m")
+    write_queue_file(account["queue_dir"], "b.md", body="## mastodon\n\n本文です。\n",
+                     fm_overrides={**fm, "approved_sha": sha})
+    held = core.held_items_for_account("m", accounts.load_account("m"), now=NOW)
+    assert [(h["file"], h["reason"]) for h in held] == [("b.md", "duplicate_text")]
+
+
+def test_読めない原稿が無ければ今までどおり出した記録では照らさない(account):
+    _place(account, "a.md")
+    _sent_row(account, "本文です。\n#珈琲")
+    assert _recent(account, "bluesky") == set()
+
+
+def test_告知はURLを埋める前の本文とも照らす(account):
+    _bad(account)
+    _sent_row(account, "記事です https://b.example/entry/1", announces="dl_" + "0" * 12,
+              article_url="https://b.example/entry/1")
+    assert "記事です {article_url}" in _recent(account, "threads")
+
+
+def test_告知の本文に手書きの同じURLがあっても原稿の形と照らす(account):
+    _bad(account)
+    url = "https://b.example/entry/1"
+    _sent_row(account, f"手書き {url}\n記事 {url}\n#珈琲", announces="dl_" + "0" * 12, article_url=url)
+    got = _recent(account, "bluesky")
+    for form in (f"手書き {url}\n記事 {{article_url}}", f"手書き {{article_url}}\n記事 {url}"):
+        assert form in got and form + "\n#珈琲" in got
+    assert f"手書き {url}\n記事 {url}" in got

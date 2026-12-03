@@ -334,6 +334,101 @@ def test_一部だけ無いなら失敗に数えない(tmp_path, isolated_accoun
     assert rc == 0, lines
 
 
+# ---- 12/3 kopicha-ig: 既知の「無い」の確かめ直しだけの回で gone_all と言わない ----
+
+KINDS = ("insights", "conversation")
+
+
+def _gone(*ids):
+    return Adapter({(pid, kind): (lambda: http_error(400, GONE_BODY)) for pid in ids for kind in KINDS})
+
+
+def _marks(name):
+    return collect_mod.read_gone(accounts_mod.state_dir_for(name))
+
+
+def test_既知の無いの確かめ直しだけならgone_allにしない(tmp_path, isolated_account_factory):
+    """12/3 13:58 の形: 前の版の印（`unsure` の欄が無い）の 3 投稿・6 件の 3 回目の確かめ直しだけの回。"""
+    name = _account(tmp_path, isolated_account_factory)["name"]
+    ids = ("51", "52", "53")
+    for pid in ids:
+        _sent(name, pid)
+    mark = {"first_at": "2026-11-21T12:00:00+09:00", "last_at": "2026-11-22T12:00:00+09:00", "tries": 2,
+            "next_at": "2026-11-29T11:59:00+09:00"}
+    collect_mod.write_gone(accounts_mod.state_dir_for(name), {p: {k: dict(mark) for k in KINDS} for p in ids}, now=NOW)
+    adapter = _gone(*ids)
+    rc, lines = _collect(name, adapter)
+    assert len(adapter.insight_calls) + len(adapter.reply_calls) == 6
+    assert rc == 0 and "gone_all" not in "\n".join(lines), lines
+    assert all(m["tries"] == 3 and "unsure" not in m for kinds in _marks(name).values() for m in kinds.values())
+
+
+def test_みな無いの回に付いた印の確かめ直しは疑いを続ける(tmp_path, isolated_account_factory):
+    name = _account(tmp_path, isolated_account_factory)["name"]
+    ids = ("61", "62", "63")
+    for pid in ids:
+        _sent(name, pid)
+    assert _collect(name, _gone(*ids))[0] == 1
+    adapter = _gone(*ids)
+    rc, lines = _collect(name, adapter, NOW + datetime.timedelta(hours=24, minutes=1))
+    assert adapter.insight_calls and rc == 1 and "gone_all" in "\n".join(lines)
+    assert all(m.get("unsure") for kinds in _marks(name).values() for m in kinds.values())
+
+
+def test_数が足りずgone_allと言わなかった回の印も既知にしない(tmp_path, isolated_account_factory):
+    """見えなくなった口座を 1 投稿ずつ取りに行っても、確かめ直しが重なった回に疑いを言う。"""
+    name = _account(tmp_path, isolated_account_factory)["name"]
+    for pid in ("71", "72"):
+        _sent(name, pid)
+        rc, lines = _collect(name, _gone("71", "72"))
+        assert rc == 0 and "gone_all" not in "\n".join(lines)
+    rc, lines = _collect(name, _gone("71", "72"), NOW + datetime.timedelta(hours=24, minutes=1))
+    assert rc == 1 and "gone_all" in "\n".join(lines)
+
+
+def _doubted(tmp_path, factory, ids=("81", "82", "83")):
+    """みな無いの回のあと、確かめ直しの前に別の 1 投稿（84）が読めた口座。"""
+    name = _account(tmp_path, factory)["name"]
+    for pid in ids:
+        _sent(name, pid)
+    assert _collect(name, _gone(*ids))[0] == 1
+    _sent(name, "84")
+    assert _collect(name, _gone(*ids), NOW + datetime.timedelta(minutes=10))[0] == 0
+    return name
+
+
+def test_確かめ直していない印は別の投稿が読めても既知に替えない(tmp_path, isolated_account_factory):
+    """別の 1 投稿が読めたあと、口座が本当に見えなくなった回（3 投稿の確かめ直しだけ）は鳴る。"""
+    ids = ("81", "82", "83")
+    name = _doubted(tmp_path, isolated_account_factory)
+    assert all(m.get("unsure") for kinds in _marks(name).values() for m in kinds.values())
+    adapter = _gone(*ids, "84")
+    rc, lines = _collect(name, adapter, NOW + datetime.timedelta(hours=24, minutes=1))
+    assert rc == 1 and "gone_all" in "\n".join(lines)
+
+
+def test_確かめ直した同じ回に別の投稿が読めれば既知に替える(tmp_path, isolated_account_factory):
+    ids = ("81", "82", "83")
+    name = _doubted(tmp_path, isolated_account_factory)
+    at = NOW + datetime.timedelta(hours=24, minutes=1)
+    _sent(name, "85", sent_at=jst.iso(at - datetime.timedelta(hours=2)))
+    rc, lines = _collect(name, _gone(*ids), at)
+    assert rc == 0 and set(_marks(name)) == set(ids), lines
+    assert not any(m.get("unsure") for kinds in _marks(name).values() for m in kinds.values())
+    adapter = _gone(*ids)
+    rc, lines = _collect(name, adapter, at + datetime.timedelta(hours=72, minutes=1))
+    assert rc == 0 and "gone_all" not in "\n".join(lines)
+
+
+def test_既知の無いに初めての無いが混ざれば今までどおり疑う(tmp_path, isolated_account_factory):
+    name = _account(tmp_path, isolated_account_factory)["name"]
+    for pid in ("91", "92", "93", "94"):
+        _sent(name, pid)
+    assert _collect(name, _gone("91", "92", "93"))[0] == 0
+    rc, lines = _collect(name, _gone("91", "92", "93", "94"), NOW + datetime.timedelta(hours=24, minutes=1))
+    assert rc == 1 and "gone_all" in "\n".join(lines)
+
+
 @pytest.mark.parametrize("tries", ["abc", [1], None, True, -2], ids=["文字", "list", "null", "bool", "負"])
 def test_印のtriesが数でなくても一巡を止めない(tmp_path, isolated_account_factory, tries):
     """軽い 1: 手で触った・半端に壊れた collect_gone.json で例外にしない。"""

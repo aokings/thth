@@ -92,6 +92,16 @@ def prepared(media: str, text: str, topic: str | None, *, hashtags: bool) -> str
     return text.rstrip() + "\n#" + topic
 
 
+def without_appended(media: str, text: str) -> str | None:
+    """`prepared` が足した形（末尾の 1 行がタグ 1 つ）ならその行を外した本文。そうでなければ None。"""
+    if media not in ("bluesky", "mastodon"):
+        return None
+    body, _newline, last = text.rstrip().rpartition("\n")
+    if not re.fullmatch(r"#[^\s#]+", last):
+        return None
+    return body.strip() or None
+
+
 def errors(media: str, text: str, topic: str | None, cfg: dict | None) -> list[str]:
     cfg = cfg or {}
     allowed = bool(cfg.get("hashtags", True))

@@ -382,7 +382,20 @@ def recent_posted_texts(files, *, account_name: str, media: str,
             at = sent_mod._parse_sent_at(row.get("sent_at"))
             text = row.get("text")
             if at is not None and at >= cutoff and isinstance(text, str) and text.strip():
-                out.add(text.strip())
+                forms = [text]
+                url = row.get("article_url")
+                if isinstance(url, str) and url:
+                    # 告知は `{article_url}` を 1 つ埋めて出す。原稿のままの本文とも照らす（同じ URL を手書きした本文も
+                    # あるので、どの出現が埋めた所でも当たるように 1 か所ずつ戻す）。
+                    from . import announce
+                    at_url = text.find(url)
+                    while at_url >= 0:
+                        forms.append(text[:at_url] + announce.PLACEHOLDER + text[at_url + len(url):])
+                        at_url = text.find(url, at_url + 1)
+                out.update(form.strip() for form in forms)
+                # Bluesky・Mastodon は topic のタグを末尾の行に足して出す。足す前の本文とも照らす
+                # （記録に topic は無いので、末尾の 1 行がタグ 1 つならそれを外した形も重複と見る＝出さない側に倒す）。
+                out.update(bare for bare in (tags_mod.without_appended(media, form) for form in forms) if bare)
     return out
 
 

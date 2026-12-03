@@ -707,7 +707,7 @@ def _not_after_expired_line(fm, now) -> str | None:
             "（not_after）を過ぎています。出すなら not_after を直して承認し直してください。")
 
 
-def _late_warning(fm: dict, account_cfg: dict, announce_note: dict | None = None):
+def _late_warning(fm: dict, account_cfg: dict, announce_note: dict | None = None, *, path: str | None = None):
     """**予定時刻を過ぎた原稿の扱いを、承認の前に言う**（nigamilab セッション指摘
     2026-09-10）。起草する人と承認する人が別なので、承認までに時刻が過ぎるのは
     普通に起きる。「承認したらいつ出るのか」を承認者が知らないまま押す形に
@@ -736,12 +736,32 @@ def _late_warning(fm: dict, account_cfg: dict, announce_note: dict | None = None
             # 記事がまだ（待つ）か、出せない様子（held）。どちらも「すぐ」には出ない。
             warning = (f"**承認してもすぐには出ません**: 予定時刻 {fm.get('publish_at')} は既に過ぎていますが、"
                        f"{announce_note['line']}。")
+        elif (estimate := _jitter_estimate(path, publish_at, fm, account_cfg)) > now:
+            # 揺らぎの目安がまだ先（監査 6.1.1 の軽い 8）。select は目安まで待つ。
+            warning = (f"**承認してもすぐには出ません**: 予定時刻 {fm.get('publish_at')} は既に過ぎていますが、"
+                       f"この口座の揺らぎで、出す目安は {queuefile.jst_minute(estimate)} です。")
+            if announce_note is not None:
+                warning += f"{announce_note['line']}。"
         else:
             warning = (f"**承認するとすぐ出ます**: 予定時刻 {fm.get('publish_at')} は"
                        f"既に過ぎています（{int(late.total_seconds() // 3600)} 時間前）。")
             if announce_note is not None:
                 warning += f"{announce_note['line']}。"
+    elif publish_at is not None and _jitter_estimate(path, publish_at, fm, account_cfg) <= now:
+        # 予定時刻の前でも、揺らぎの目安を過ぎていれば次の回で出る。
+        if announce_note is not None and announce_note.get("url") is None:
+            return None   # 記事を待つ（告知の行が別に出る）
+        warning = (f"**承認するとすぐ出ます**: 予定時刻 {fm.get('publish_at')} の前ですが、この口座の揺らぎで"
+                   f"出す目安 {queuefile.jst_minute(_jitter_estimate(path, publish_at, fm, account_cfg))} を過ぎています。")
     return warning
+
+
+def _jitter_estimate(path, publish_at, fm, account_cfg):
+    """揺らぎの目安（`select` と同じ計算・揺らさない原稿は予定時刻のまま）。"""
+    if path is None:
+        return publish_at
+    from . import post_jitter
+    return post_jitter.estimate(path, publish_at, account_name=fm.get("account"), account_cfg=account_cfg, front_matter=fm)
 
 
 def _autoset_groups(prepared: list) -> dict:
@@ -871,7 +891,7 @@ def _prepare_one(path: str):
             topic=fm.get("topic"), publish_at=fm.get("publish_at"), media_manifest=manifest, **options)
 
     announce_note = _announce_note(fm, account_cfg)
-    warning = _late_warning(fm, account_cfg, announce_note)
+    warning = _late_warning(fm, account_cfg, announce_note, path=path)
 
     return {
         "path": path,

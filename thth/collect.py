@@ -95,7 +95,11 @@ GONE_STATE_FILE = "collect_gone.json"
 _GONE_KEEP_DAYS = 60
 # 1 回の一巡で、取りに行った投稿が**みな**新しく「無い」になり、その数がこれ以上なら、投稿が消えたのでなく
 # 鍵から口座が見えていない疑いとして `errors` に 1 行積む（監査 6.0.2 の危ない 2・印は付ける）。
+# 既知の「無い」（`_UNSURE` の付いていない印）の確かめ直しだけの回は積まない。
 _GONE_ALL_MIN = 3
+# 1 件も読めなかった回に付いた印の欄。口座が見えていなかったのかもしれないので、確かめ直して「無い」と答えた
+# 同じ回に口座の投稿が 1 件でも読めるまで既知と見ない（確かめ直しもみな「無い」なら gone_all を続ける）。
+_UNSURE = "unsure"
 
 
 def forget_gone(state_dir: str, post_id: str, *, now) -> None:
@@ -1036,7 +1040,9 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
     gone_changed = any((jst.parse(v.get("last_at")) or now) < _keep
                        for kinds in gone.values() for v in kinds.values())
     # この回で取りに行った数と、新しく「無い」になった数（`_GONE_ALL_MIN`）。
-    gone_tally = {"tried": 0, "gone": 0}
+    gone_tally = {"tried": 0, "gone": 0, "read": 0}
+    # この回で「無い」になった物のうち、既知と言い切れない物（初めて・前の印に `_UNSURE`）の印。
+    gone_unsure: list = []
     # 出てすぐ「無い」になった自分の投稿（12/1 #10852・`thth/recent_gone.py`）。一巡のあとで記録する。
     recent_gone_found: list = []
     # 次の刻みの時刻（6.2.0・`next.json` の `collect_at`）。
@@ -1045,7 +1051,10 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
     def note_gone(post_id, kind, *, recent=None):
         nonlocal gone_changed
         gone_tally["gone"] += 1
+        before = (gone.get(str(post_id)) or {}).get(kind)
         mark = mark_gone(gone, post_id, kind, now)
+        if before is None or before.get(_UNSURE):
+            gone_unsure.append(mark)
         gone_changed = True
         log(_gone_message(account_name, str(post_id), kind, mark))
         # 数（insights）の印が初めて付き、出て 48 時間の内なら、媒体に消された見込みとして控える。
@@ -1055,6 +1064,7 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
 
     def clear_gone(post_id, kind):
         nonlocal gone_changed
+        gone_tally["read"] += 1
         kinds = gone.get(str(post_id))
         if kinds and kind in kinds:
             del kinds[kind]
@@ -1312,9 +1322,16 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 if 新しい:
                     log(f"返信 {len(新しい)} 件: {post_id}")
 
+    if not gone_tally["read"]:
+        # 同じ回に 1 件でも読めたときだけ、この回で「無い」と答えた印を既知にする（`mark_gone` の印に欄は無い）。
+        # この回に確かめ直していない印は、あとで口座が読めても疑いのまま（その時の「無い」が本物かは分からない）。
+        for mark in gone_unsure:
+            mark[_UNSURE] = True
     if gone_changed:
         write_gone(follow_state_dir, gone, now=now, log=log)
-    gone_all = gone_tally["gone"] >= _GONE_ALL_MIN and gone_tally["gone"] == gone_tally["tried"]
+    # 既知の「無い」の確かめ直しだけの回は疑わない（12/3 kopicha-ig: 前から無い 3 投稿の週 1 の確かめで鳴った）。
+    gone_all = (gone_tally["gone"] >= _GONE_ALL_MIN and gone_tally["gone"] == gone_tally["tried"]
+                and bool(gone_unsure))
     # みな「無い」の回は鍵の見え方の疑い（下の gone_all）なので、消された見込みとしては控えない。
     if recent_gone_found and not gone_all:
         for pid in recent_gone_mod.note(follow_state_dir, recent_gone_found, now=now, log=log):
