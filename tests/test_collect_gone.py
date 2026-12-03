@@ -386,16 +386,38 @@ def test_数が足りずgone_allと言わなかった回の印も既知にしな
     assert rc == 1 and "gone_all" in "\n".join(lines)
 
 
-def test_ほかの投稿が読めれば疑いの印を既知に替える(tmp_path, isolated_account_factory):
-    name = _account(tmp_path, isolated_account_factory)["name"]
-    ids = ("81", "82", "83")
+def _doubted(tmp_path, factory, ids=("81", "82", "83")):
+    """みな無いの回のあと、確かめ直しの前に別の 1 投稿（84）が読めた口座。"""
+    name = _account(tmp_path, factory)["name"]
     for pid in ids:
         _sent(name, pid)
     assert _collect(name, _gone(*ids))[0] == 1
     _sent(name, "84")
     assert _collect(name, _gone(*ids), NOW + datetime.timedelta(minutes=10))[0] == 0
-    assert set(_marks(name)) == set(ids)
+    return name
+
+
+def test_確かめ直していない印は別の投稿が読めても既知に替えない(tmp_path, isolated_account_factory):
+    """別の 1 投稿が読めたあと、口座が本当に見えなくなった回（3 投稿の確かめ直しだけ）は鳴る。"""
+    ids = ("81", "82", "83")
+    name = _doubted(tmp_path, isolated_account_factory)
+    assert all(m.get("unsure") for kinds in _marks(name).values() for m in kinds.values())
+    adapter = _gone(*ids, "84")
+    rc, lines = _collect(name, adapter, NOW + datetime.timedelta(hours=24, minutes=1))
+    assert rc == 1 and "gone_all" in "\n".join(lines)
+
+
+def test_確かめ直した同じ回に別の投稿が読めれば既知に替える(tmp_path, isolated_account_factory):
+    ids = ("81", "82", "83")
+    name = _doubted(tmp_path, isolated_account_factory)
+    at = NOW + datetime.timedelta(hours=24, minutes=1)
+    _sent(name, "85", sent_at=jst.iso(at - datetime.timedelta(hours=2)))
+    rc, lines = _collect(name, _gone(*ids), at)
+    assert rc == 0 and set(_marks(name)) == set(ids), lines
     assert not any(m.get("unsure") for kinds in _marks(name).values() for m in kinds.values())
+    adapter = _gone(*ids)
+    rc, lines = _collect(name, adapter, at + datetime.timedelta(hours=72, minutes=1))
+    assert rc == 0 and "gone_all" not in "\n".join(lines)
 
 
 def test_既知の無いに初めての無いが混ざれば今までどおり疑う(tmp_path, isolated_account_factory):

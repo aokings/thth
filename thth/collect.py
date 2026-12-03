@@ -97,8 +97,8 @@ _GONE_KEEP_DAYS = 60
 # 鍵から口座が見えていない疑いとして `errors` に 1 行積む（監査 6.0.2 の危ない 2・印は付ける）。
 # 既知の「無い」（`_UNSURE` の付いていない印）の確かめ直しだけの回は積まない。
 _GONE_ALL_MIN = 3
-# 1 件も読めなかった回に付いた印の欄。口座が見えていなかったのかもしれないので、口座の投稿が 1 件でも読めるまで既知と
-# 見ない（確かめ直しもみな「無い」なら gone_all を続ける）。
+# 1 件も読めなかった回に付いた印の欄。口座が見えていなかったのかもしれないので、確かめ直して「無い」と答えた
+# 同じ回に口座の投稿が 1 件でも読めるまで既知と見ない（確かめ直しもみな「無い」なら gone_all を続ける）。
 _UNSURE = "unsure"
 
 
@@ -1322,12 +1322,9 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                 if 新しい:
                     log(f"返信 {len(新しい)} 件: {post_id}")
 
-    if gone_tally["read"]:
-        # 1 件でも読めたなら口座は見えている。疑いの残る印を既知の「無い」に替える。
-        for mark in [m for kinds in gone.values() for m in kinds.values() if m.get(_UNSURE)]:
-            del mark[_UNSURE]
-            gone_changed = True
-    else:
+    if not gone_tally["read"]:
+        # 同じ回に 1 件でも読めたときだけ、この回で「無い」と答えた印を既知にする（`mark_gone` の印に欄は無い）。
+        # この回に確かめ直していない印は、あとで口座が読めても疑いのまま（その時の「無い」が本物かは分からない）。
         for mark in gone_unsure:
             mark[_UNSURE] = True
     if gone_changed:
