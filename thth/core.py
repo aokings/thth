@@ -157,12 +157,39 @@ def last_post_at(files, account_name: str):
             latest = posted_at
     if any(queuefile.is_not_utf8(qf) for qf in files):
         # 出したあとに読めなくなった原稿の `posted_at` は見えない。間隔を縮めて出さないよう、出した記録でも数える
-        # （返信は数えない。読めない原稿のある間だけ、同席の `thth send` の分も数える＝待つ側に倒す）。
-        for row in sent_mod.records(accounts_mod.state_dir_for(account_name)):
+        # （返信は数えない。`thth send` の分は、実行の記録で原稿の無い公開と分かる物だけ外す。分からなければ数える）。
+        state_dir = accounts_mod.state_dir_for(account_name)
+        newer = []
+        for row in sent_mod.records(state_dir):
             at = sent_mod._parse_sent_at(row.get("sent_at"))
             if at is not None and not row.get("reply_to") and (latest is None or at > latest):
-                latest = at
+                newer.append((at, row.get("post_id")))
+        if newer:
+            direct = _direct_post_ids(state_dir)
+            latest = max([at for at, post_id in newer if post_id not in direct],
+                         default=latest)
     return latest
+
+
+def _direct_post_ids(state_dir: str) -> set:
+    """原稿の無い公開（`thth send`）だと実行の記録（`runs-*.ndjson`）から言い切れる post_id。
+
+    同じ post_id に原稿の名のある行が 1 つでもあれば入れない。記録が読めなければ空（呼ぶ側は間隔に数える＝待つ側）。
+    """
+    from . import runs as runs_mod
+    try:
+        rows = runs_mod.read_runs(state_dir)
+    except (OSError, ValueError):
+        return set()
+    direct, from_queue = set(), set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("post_id"), str):
+            continue
+        if row.get("file"):
+            from_queue.add(row["post_id"])
+        elif row.get("action") == "post" and row.get("status") == "ok" and row.get("mode") == "production":
+            direct.add(row["post_id"])
+    return direct - from_queue
 
 
 def held_items_for_account(account_name: str, account_cfg: dict, *, now) -> list:

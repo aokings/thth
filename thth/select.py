@@ -383,6 +383,16 @@ def recent_posted_texts(files, *, account_name: str, media: str,
             text = row.get("text")
             if at is not None and at >= cutoff and isinstance(text, str) and text.strip():
                 out.add(text.strip())
+                if row.get("article_url"):
+                    # 告知は `{article_url}` を埋めて出す。原稿のままの本文とも照らす。
+                    from . import announce
+                    text = text.replace(row["article_url"], announce.PLACEHOLDER, 1)
+                    out.add(text.strip())
+                # Bluesky・Mastodon は topic のタグを末尾の行に足して出す。足す前の本文とも照らす
+                # （記録に topic は無いので、末尾の 1 行がタグ 1 つならそれを外した形も重複と見る＝出さない側に倒す）。
+                bare = tags_mod.without_appended(media, text)
+                if bare:
+                    out.add(bare)
     return out
 
 
