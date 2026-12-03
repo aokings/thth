@@ -351,6 +351,17 @@ test('fence 3b: the real CLI first step of approve answers rc 1 (not a refusal);
 });
 
 
+test('VM refusals of a too large first step carry their own next step',async()=>{
+  const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
+  const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);
+  for(const [name,error,want] of [['thth_approve','approve_too_large',/何も承認していません.*本数を減らして/],['thth_withdraw','first_stage_too_large',/files を分けて/]]){
+    const call=callTool(tokens.access_token,name,{account,files:['queue/a.md'],...(name==='thth_withdraw'?{reason:'r'}:{})});
+    await vmAnswer(p,tables,{error});
+    const r=await call;
+    assert.equal(r.isError,true);assert.equal(content(r).error,error);assert.match(content(r).next,want);
+  }
+});
+
 test('revocation: the owner page and RFC 7009 drop the connector (401 at the next call) and ask the VM to revoke the lane key',async()=>{
   const p=await person(),ws=workspace(),account='acct-'+randomBytes(3).toString('hex');
   const tokens=await connect(p);const {tables}=await vmIssue(p,ws,account);
