@@ -31,7 +31,7 @@ const NEXT={
   workspace_mismatch:'答えた括りがこのコネクタの括りと違うので中身を出していません。持ち主に知らせ、コネクタを許し直す / reconnect the connector',
   pass_unsupported:'THTH のサーバーがこの頼みの形を受け付けません。何も書いていません。版を上げている間のことがあるので、少し置いて 1 段目からやり直す。急いで止めるなら手元の CLI で / nothing was written; retry from the first step later, or use the CLI',
   connector_two_step_required:'何も書いていません。confirm を省いた 1 段目から呼び直し、中身を持ち主に見せてから confirm を付ける / start over from the first step',
-  approve_too_large:'何も承認していません。files を分けて、1 回の本数を減らして 1 段目から呼び直す / nothing was approved; call with fewer files',
+  approve_too_large:'何も承認していません。files を分けて、1 回の本数を減らして 1 段目から呼び直す。1 本で超えるなら手元の CLI で / nothing was approved; call with fewer files, or use the CLI',
   first_stage_too_large:'何も書いていません。files を分けて呼び直す。1 本で超えるなら手元の CLI で / call with fewer files, or use the CLI',
   connector_unbound:'このコネクタの鍵の発行の記録が切れました。持ち主にコネクタの接続をやり直してもらう / reconnect the connector',
   connector_key_invalid:'このコネクタの鍵はもう使えません。持ち主にコネクタの接続をやり直してもらう / reconnect the connector',
