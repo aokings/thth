@@ -443,3 +443,13 @@ def test_告知はURLを埋める前の本文とも照らす(account):
     _sent_row(account, "記事です https://b.example/entry/1", announces="dl_" + "0" * 12,
               article_url="https://b.example/entry/1")
     assert "記事です {article_url}" in _recent(account, "threads")
+
+
+def test_告知の本文に手書きの同じURLがあっても原稿の形と照らす(account):
+    _bad(account)
+    url = "https://b.example/entry/1"
+    _sent_row(account, f"手書き {url}\n記事 {url}\n#珈琲", announces="dl_" + "0" * 12, article_url=url)
+    got = _recent(account, "bluesky")
+    for form in (f"手書き {url}\n記事 {{article_url}}", f"手書き {{article_url}}\n記事 {url}"):
+        assert form in got and form + "\n#珈琲" in got
+    assert f"手書き {url}\n記事 {url}" in got
