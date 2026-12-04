@@ -63,3 +63,27 @@ def test_CLIが読める形で出す(isolated_account):
     result = run_thth(["schedule", isolated_account["name"]])
     assert result.returncode == 0
     assert "a.md" in result.stdout and "中学受験" in result.stdout, result.stdout
+
+
+def test_承認のあとに本文を直した原稿は済と出さない(isolated_account):
+    """12/4 運用 第12 #11428: queue は approval_stale なのに schedule は「済」と出していた。"""
+    path = _write(isolated_account, "a.md", "2026-12-12T17:30:00+09:00")
+    assert approve_via_cli(path).returncode == 0
+    fresh = _write(isolated_account, "b.md", "2026-12-13T17:30:00+09:00")
+    assert approve_via_cli(fresh).returncode == 0
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace("a.md の書き出しです。", "a.md の書き出しを直しました。"))
+
+    assert all("approval_stale" not in r for r in report.schedule(isolated_account["name"], now=NOW))
+    rows = {r["file"]: r for r in report.schedule(isolated_account["name"], now=NOW, stale=True)}
+    assert rows["a.md"]["status"] == "approved" and rows["a.md"]["approval_stale"] is True
+    assert rows["b.md"]["approval_stale"] is False
+
+    result = run_thth(["schedule", isolated_account["name"]])
+    assert result.returncode == 0
+    line_a = next(line for line in result.stdout.splitlines() if "a.md" in line)
+    line_b = next(line for line in result.stdout.splitlines() if "b.md" in line)
+    assert "  古  " in line_a and "承認のあとに中身が変わった" in line_a, result.stdout
+    assert "  済  " in line_b and "承認のあと" not in line_b, result.stdout

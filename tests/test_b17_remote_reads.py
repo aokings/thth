@@ -190,12 +190,14 @@ def test_schedule_listは_thth_schedule_のjsonと同じ行(env, media, monkeypa
              "topic": None, "head": "書き出し", "past": False}]
     seen = {}
 
-    def schedule(account, *, days=None, now=None):
-        seen.update(account=account, days=days)
+    def schedule(account, *, days=None, now=None, stale=False):
+        seen.update(account=account, days=days, stale=stale)
         return rows
     monkeypatch.setattr(report, "schedule", schedule)
     assert call(env, "schedule_list", days=7) == {"account": "alpha", "schedule": rows}
-    assert seen == {"account": "alpha", "days": 7}
+    # 12/4: 遠くの schedule も承認の古さを見る（`thth schedule` と同じ行）。
+    assert seen["stale"] is True
+    assert seen == {"account": "alpha", "days": 7, "stale": True}
     assert str(refused(env, "schedule_list", days=0)) == "invalid_options"
 
 

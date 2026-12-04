@@ -254,7 +254,8 @@ def waiting_items(needs_review: list) -> list:
     return out
 
 
-def schedule(account_name: str | None = None, *, now=None, days: int | None = None) -> list:
+def schedule(account_name: str | None = None, *, now=None, days: int | None = None,
+             stale: bool = False) -> list:
     """日付順に「いつ・何が出るか」を並べる（asmon 関東セッション指摘 2026-09-10）。
 
     > queue は future が 47 行並ぶだけで、日付順に時刻・トピック・書き出しを通しで
@@ -273,7 +274,7 @@ def schedule(account_name: str | None = None, *, now=None, days: int | None = No
             account_cfg = accounts_mod.load_account(name)
         except accounts_mod.AccountError:
             continue
-        rows.extend(_schedule_rows(name, account_cfg, now=now, days=days))
+        rows.extend(_schedule_rows(name, account_cfg, now=now, days=days, stale=stale))
     rows.sort(key=lambda r: (r["publish_at"], r["account"], r["file"]))
     return rows
 
@@ -286,8 +287,30 @@ def _post_at_estimate(qf, publish_at, name: str, account_cfg: dict) -> str | Non
     return at.isoformat() if at != publish_at else None
 
 
-def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None) -> list:
-    """1 口座ぶんの `schedule()` の行（並べ替えない）。`unapproved_soon()` も同じ行を使う。"""
+def _approval_stale_paths(files, name: str, account_cfg: dict, *, now) -> set:
+    """承認済みなのに select が `approval_stale` で落とす原稿のパス（読むだけ・承認済みが無ければ数えない）。
+
+    妥当性の段は時刻を見ないので、publish_at が未来の原稿でもここで分かる。
+    """
+    if not any(qf.front_matter.get("status") == "approved" and not qf.malformed for qf in files):
+        return set()
+    try:
+        result = select_mod.select_one(
+            files, account_name=name, account_cfg=account_cfg, now=now,
+            last_post_at=core.last_post_at(files, name),
+            recent_texts=select_mod.recent_posted_texts(
+                files, account_name=name, media=account_cfg["media"], now=now))
+    except Exception:  # noqa: BLE001 — 一覧は読むだけ。数えられなければ今までどおり「済」と出す。
+        return set()
+    return {rej.file for rej in result.rejections if rej.reason == "approval_stale"}
+
+
+def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None, stale: bool = False) -> list:
+    """1 口座ぶんの `schedule()` の行（並べ替えない）。`unapproved_soon()` も同じ行を使う。
+
+    `stale=True` のときだけ、行に `approval_stale` を足す（口座ごとに select を 1 回回すので、人が見る
+    `thth schedule` と遠くの schedule だけ。board・止める操作の下見（ロックの中）の行の形と重さは変えない）。
+    """
     files = core.list_queue_files(
         account_cfg, tree_sha=writeback_mod.upstream_sha(account_cfg.get("repo_dir")))
     media = account_cfg["media"]
@@ -297,6 +320,8 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
     from . import autoset as autoset_mod
     auto_times = (autoset_mod.schedule_times(name, account_cfg, files, now=now)
                   if any(autoset_mod.is_autoset(qf.front_matter) for qf in files) else {})
+    # 12/4（運用 第12 #11428）: 承認のあとに中身が変わった原稿を「済」と見せない。判定は queue と同じ select。
+    stale_paths = _approval_stale_paths(files, name, account_cfg, now=now) if stale else None
     for qf in files:
         fm = qf.front_matter
         if qf.malformed or fm.get("account") != name or fm.get("post_id"):
@@ -360,6 +385,8 @@ def _schedule_rows(name: str, account_cfg: dict, *, now, days: int | None = None
             # 期限を過ぎても記録は見せる（数えの上で止めているかは `is_held()`）。
             "held_until": fm.get("held_until") or None,
             "held_reason": fm.get("held_reason") or None,
+            # 12/4: 承認済みでも、承認のあとに中身が変わって出ない（select の `approval_stale`）。
+            **({"approval_stale": qf.path in stale_paths} if stale_paths is not None else {}),
             # 6.2.0: オートセットで置いた行（`publish_at` は置いた時刻・見込みなら `placed_at` は None）。
             # 時刻つきの原稿には鍵ごと無い（今の読み手の形を変えない）。
             **({"autoset": {"from": auto["from"], "by": auto["by"],

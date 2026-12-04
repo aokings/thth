@@ -4565,7 +4565,7 @@ def cmd_schedule(args) -> int:
         return _schedule_unapproved(args, report_mod.UNAPPROVED_WINDOW if window is None else window)
     account_names = [args.account] if args.account else accounts_mod.list_account_names()
     notice_lines, repo_by_account = _behind_notices(account_names)
-    rows = report_mod.schedule(args.account, days=args.days)
+    rows = report_mod.schedule(args.account, days=args.days, stale=True)
     if args.json:
         # **`--json` には `repo`（`behind_remote()` の dict）を足す**（T8-2）。
         for row in rows:
@@ -4627,7 +4627,11 @@ def show_schedule(rows) -> int:
     for row in rows:
         mark = "済" if row["status"] == "approved" else "未"
         overdue = "  ← 時刻を過ぎています" if row["past"] else ""
-        if row.get("expired"):
+        if row.get("approval_stale") and row["status"] == "approved":
+            # 12/4: 承認のあとに中身が変わった（queue の `approval_stale` と同じ判定）。「済」と見せない。
+            mark = "古"
+            overdue = "  ← 承認のあとに中身が変わったので出ません（見直して thth approve し直す）"
+        elif row.get("expired"):
             # 4.5.6: 出さない期限を過ぎた（承認済みでも出ない・原稿は残る）。
             overdue = "  ← 出さない期限を過ぎました（出しません）"
         elif row.get("waiting_for"):

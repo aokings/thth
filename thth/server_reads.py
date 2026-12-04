@@ -543,7 +543,7 @@ def _schedule_list(account, request, cfg):
     if days is not None and not 1 <= days <= 3650:
         error('invalid_options')
     # `thth schedule <口座> --json` と同じ行（承認済みと下書き・日付順）。
-    return {'account': account, 'schedule': report.schedule(account, days=days)}
+    return {'account': account, 'schedule': report.schedule(account, days=days, stale=True)}
 
 
 def _events(account, request, cfg):
