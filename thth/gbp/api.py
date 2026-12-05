@@ -524,4 +524,9 @@ class Client:
 
     def delete_post(self, account_id: str, location_id: str, post_id: str) -> dict:
         url = V4_BASE + f"accounts/{account_id}/locations/{location_id}/localPosts/{post_id}"
-        return self.call("DELETE", url, write=True)
+        try:
+            return self.call("DELETE", url, write=True)
+        except GbpRefused as exc:
+            if exc.code == "gbp_location_unknown":  # 一段目のあとに先に消えた（404）
+                raise GbpRefused("gbp_post_unknown", exc.detail) from None
+            raise

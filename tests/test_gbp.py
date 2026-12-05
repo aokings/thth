@@ -680,3 +680,12 @@ def test_unpostは別の店の投稿の名前を断る(google, capsys):
     rc, out = run(["gbp", "unpost", LOC, "--post", f"{ACC}/locations/333/localPosts/9", "--by", "m"], capsys)
     assert rc == 2 and "gbp_post_unknown" in out.out + out.err
     assert google.calls == []
+
+
+def test_unpostの二段目で先に消えていればgbp_post_unknown(google, capsys):
+    _with_post(google)
+    rc, out = _unpost(capsys, "--json")
+    digest = json.loads(out.out)["digest"]
+    google.routes[("DELETE", POST9)] = (404, {"error": {"status": "NOT_FOUND"}})
+    rc, out = _unpost(capsys, "--confirm", digest)
+    assert rc == 2 and "gbp_post_unknown" in out.out + out.err
