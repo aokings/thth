@@ -250,12 +250,13 @@ def cmd_show(args) -> int:
 
 def _special_args(args) -> tuple[datetime.date, dict | None, dict | None]:
     day = api.parse_date(args.date)
-    if day < today_jst():
-        raise GbpRefused("gbp_date_past")
     if getattr(args, "remove", False):
+        # 外すのは過ぎた日でもよい（外しても客の見え方は変わらない・監査 6.4.0 の軽い 5）。
         if args.closed or args.open is not None or args.close is not None:
             raise GbpRefused("gbp_hours_args_invalid")
         return day, None, None
+    if day < today_jst():
+        raise GbpRefused("gbp_date_past")
     if args.closed == (args.open is not None or args.close is not None):
         raise GbpRefused("gbp_hours_args_invalid")
     if args.closed:
@@ -280,6 +281,7 @@ def cmd_special(args) -> int:
     try:
         client = _client(args)
         location = client.location(location_id)
+        # 外すときも残す: Google は営業の時間の無い店の specialHours を書かせない（api.py の頭の注）。
         if not api.has_regular_hours(location):
             raise GbpRefused("gbp_regular_hours_missing")
         current = api.periods_of(location)
@@ -460,7 +462,12 @@ def cmd_unpost(args) -> int:
         parent = f"accounts/{account_id}/locations/{location_id}"
         post = client.post(account_id, location_id, post_id)
         # 読んだ投稿の中身を digest に入れる。一段目のあとに替わった・消えた投稿を、見ないまま消さない。
-        digest = api.digest_of("unpost", parent, post_id, post)
+        if not (post["name"] or "").endswith(f"/locations/{location_id}/localPosts/{post_id}"):
+            raise GbpRefused("gbp_response_invalid")  # 求めた投稿と違う名前が返った（監査 6.4.0 の軽い 3）
+        # 中身（本文・種類・日付）を digest に入れる。状態（処理中→公開）と URL は入れない。出した直後に
+        # 状態が変わっただけで二段目が止まらないように（監査 6.4.0 の軽い 2）。
+        digest = api.digest_of("unpost", parent, post_id,
+                               {k: post[k] for k in ("name", "topic", "summary", "created")})
         if not args.confirm:
             summary = (post["summary"] or "").replace("\n", " ")
             summary = summary if len(summary) <= 80 else summary[:80] + "…"

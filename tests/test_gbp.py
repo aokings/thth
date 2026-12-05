@@ -689,3 +689,61 @@ def test_unpostの二段目で先に消えていればgbp_post_unknown(google, c
     google.routes[("DELETE", POST9)] = (404, {"error": {"status": "NOT_FOUND"}})
     rc, out = _unpost(capsys, "--confirm", digest)
     assert rc == 2 and "gbp_post_unknown" in out.out + out.err
+
+
+# ------------------------------------------------------------------ 監査 6.4.0 の軽い 2〜5
+
+def test_unpostは状態が処理中から公開に変わっただけなら二段目が通る(google, capsys):
+    _with_post(google)
+    google.routes[("GET", POST9)] = (200, {"name": f"{ACC}/{LOC}/localPosts/9", "topicType": "STANDARD",
+                                            "state": "PROCESSING", "summary": "冬の講座", "createTime": "2026-11-01T00:00:00Z"})
+    rc, out = _unpost(capsys, "--json")
+    digest = json.loads(out.out)["digest"]
+    google.routes[("GET", POST9)] = (200, {"name": f"{ACC}/{LOC}/localPosts/9", "topicType": "STANDARD",
+                                            "state": "LIVE", "summary": "冬の講座", "createTime": "2026-11-01T00:00:00Z",
+                                            "searchUrl": "https://local.google.com/p"})
+    rc, out = _unpost(capsys, "--confirm", digest)
+    assert rc == 0, out
+    assert len([c for c in google.calls if c["method"] == "DELETE"]) == 1
+
+
+def test_unpostは求めた投稿と違う名前が返れば消さない(google, capsys):
+    _with_post(google)
+    google.routes[("GET", POST9)] = (200, {"name": f"{ACC}/{LOC}/localPosts/10", "summary": "別"})
+    rc, out = _unpost(capsys)
+    assert rc == 2 and "gbp_response_invalid" in out.out + out.err
+    assert [c for c in google.calls if c["method"] == "DELETE"] == []
+
+
+def test_unpostは店とaccountが食い違う投稿の名前を断る(google, capsys):
+    rc, out = run(["gbp", "unpost", f"{ACC}/{LOC}", "--post", f"accounts/999/{LOC}/localPosts/9", "--by", "m"], capsys)
+    assert rc == 2 and "gbp_post_unknown" in out.out + out.err
+    assert [c for c in google.calls if c["method"] in ("GET", "DELETE") and "localPosts" in c["path"]] == []
+
+
+def test_specialのremoveで最後の1行を外すと空の一覧を送る(google, capsys):
+    one = [SPECIAL_NOW[1]]
+    google.routes[("GET", api.INFO_BASE + LOC)] = (200, _location(specialHours={"specialHourPeriods": one}))
+    rc, out = _special(capsys, "--remove", "--by", "m", "--json")
+    digest = json.loads(out.out)["digest"]
+    rc, out = _special(capsys, "--remove", "--by", "m", "--confirm", digest)
+    assert rc == 0, out
+    (patch,) = google.writes()
+    assert patch["body"]["specialHours"]["specialHourPeriods"] == []
+
+
+def test_specialのremoveは過ぎた日の行も外せる(google, capsys):
+    past = {"startDate": {"year": 2024, "month": 1, "day": 1}, "closed": True}
+    google.routes[("GET", api.INFO_BASE + LOC)] = (200, _location(specialHours={"specialHourPeriods": [past] + SPECIAL_NOW}))
+    argv = ["gbp", "special", LOC, "--date", "2024-01-01", "--remove", "--by", "m"]
+    rc, out = run(argv + ["--json"], capsys)
+    assert rc == 1, out
+    digest = json.loads(out.out)["digest"]
+    rc, out = run(argv + ["--confirm", digest], capsys)
+    assert rc == 0, out
+    assert google.writes()[0]["body"]["specialHours"]["specialHourPeriods"] == SPECIAL_NOW
+
+
+def test_specialの足すほうは過ぎた日を今も断る(google, capsys):
+    rc, out = run(["gbp", "special", LOC, "--date", "2024-01-01", "--closed", "--by", "m"], capsys)
+    assert rc == 2 and "gbp_date_past" in out.out + out.err
