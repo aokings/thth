@@ -586,3 +586,39 @@ def test_監査527_一段目は断りに数えない(google, capsys):
     rc, out = run(["gbp", "post", LOC, "--text", TEXT, "--by", "m"], capsys)
     assert rc == 1 and refusals.is_first_stage()
     assert "report_channel" not in out.err
+
+
+# ------------------------------------------------------------------ special --remove（12/5 masaru「差し障りのないところを書いて、消したら？」）
+
+def test_specialのremoveは一段目で外す行を出し二段目でその日だけ外す(google, capsys):
+    rc, out = _special(capsys, "--remove", "--by", "masaru")
+    assert rc == 1, out
+    assert google.writes() == []
+    assert "臨時の時間を外します: 2026-12-24 10:00〜15:00" in out.out and "--remove" in out.out
+    rc, out = _special(capsys, "--remove", "--by", "masaru", "--json")
+    digest = json.loads(out.out)["digest"]
+    rc, out = _special(capsys, "--remove", "--by", "masaru", "--confirm", digest)
+    assert rc == 0, out
+    (patch,) = google.writes()
+    assert patch["query"] == {"updateMask": "specialHours"}
+    assert patch["body"]["specialHours"]["specialHourPeriods"] == [SPECIAL_NOW[0]]  # 12/29 は残る
+    assert "外しました" in out.out
+
+
+def test_specialのremoveはその日が無ければ何も送らずrc0(google, capsys):
+    rc, out = run(["gbp", "special", LOC, "--date", "2026-12-25", "--remove", "--by", "m"], capsys)
+    assert rc == 0, out
+    assert google.writes() == [] and "外す行が無い" in out.out
+
+
+def test_specialのremoveは足す指定と一緒なら断る(google, capsys):
+    rc, out = _special(capsys, "--remove", "--closed", "--by", "m")
+    assert rc == 2 and google.writes() == []
+    assert "gbp_hours_args_invalid" in out.out + out.err
+
+
+def test_specialのremoveの一段目のdigestで足す二段目は通らない(google, capsys):
+    rc, out = _special(capsys, "--remove", "--by", "m", "--json")
+    digest = json.loads(out.out)["digest"]
+    rc, out = _special(capsys, "--closed", "--by", "m", "--confirm", digest)
+    assert rc == 1 and google.writes() == []

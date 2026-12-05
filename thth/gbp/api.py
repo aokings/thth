@@ -194,6 +194,13 @@ def replace_day(periods: list[dict], period: dict) -> tuple[list[dict], list[dic
     return merged, dropped
 
 
+def remove_day(periods: list[dict], day: datetime.date) -> tuple[list[dict], list[dict]]:
+    """その日（startDate が同じ）の行を外す。ほかの日はそのまま。返すのは (新しい全体, 外した行)。"""
+    kept = [p for p in periods if date_of(p.get("startDate")) != day]
+    dropped = [p for p in periods if date_of(p.get("startDate")) == day]
+    return kept, dropped
+
+
 def period_text(period: dict) -> str:
     day = date_of(period.get("startDate"))
     head = day.isoformat() if day else "日付不明"

@@ -108,8 +108,8 @@ ENTRIES = {
         None,
         "日をまたぐ営業は --close に翌日の時刻（例 02:00）を入れると、そのまま 1 行で書けます。"),
     "gbp_hours_args_invalid": _entry(
-        "--closed と --open・--close を一緒に渡したか、どちらも渡していないか、--open と --close の片方だけです。",
-        "終日休みなら --closed だけ、時間を変えるなら --open と --close の 2 つを付けて打ち直してください。",
+        "--closed と --open・--close を一緒に渡したか、どちらも渡していないか、--open と --close の片方だけか、--remove にほかの指定を付けました。",
+        "終日休みなら --closed だけ、時間を変えるなら --open と --close の 2 つ、外すなら --remove だけを付けて打ち直してください。",
         None,
         "一段目の表示で送る中身が出るので、確かめてから --confirm を付けると取り違えが起きません。"),
     "gbp_post_text_invalid": _entry(

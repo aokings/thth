@@ -6,6 +6,8 @@
     thth gbp show <店> [--json]                     営業の時間・臨時の時間・営業の状態・サイトの URL（画面に出すだけ）
     thth gbp special <店> --date YYYY-MM-DD (--closed | --open HH:MM --close HH:MM) --by 名前 [--confirm D]
                                                     臨時の時間を 1 日足すか、同じ日を置き換える（二段確認）
+    thth gbp special <店> --date YYYY-MM-DD --remove --by 名前 [--confirm D]
+                                                    その日の臨時の時間を外す（二段確認）
     thth gbp posts <店> [--limit N] [--json]        投稿の一覧
     thth gbp post <店> --text 本文 [--url URL [--action LEARN_MORE|BOOK|ORDER|SHOP|SIGN_UP]] --by 名前 [--confirm D]
                                                     ふつうの投稿（STANDARD・日本語）を 1 つ出す（二段確認）
@@ -248,6 +250,10 @@ def _special_args(args) -> tuple[datetime.date, dict | None, dict | None]:
     day = api.parse_date(args.date)
     if day < today_jst():
         raise GbpRefused("gbp_date_past")
+    if getattr(args, "remove", False):
+        if args.closed or args.open is not None or args.close is not None:
+            raise GbpRefused("gbp_hours_args_invalid")
+        return day, None, None
     if args.closed == (args.open is not None or args.close is not None):
         raise GbpRefused("gbp_hours_args_invalid")
     if args.closed:
@@ -261,7 +267,9 @@ def cmd_special(args) -> int:
     try:
         _, location_id = api.parse_location(args.location)
         day, open_time, close_time = _special_args(args)
-        period = api.special_period(day, closed=args.closed, open_time=open_time, close_time=close_time)
+        remove = bool(getattr(args, "remove", False))
+        period = None if remove else api.special_period(day, closed=args.closed, open_time=open_time,
+                                                         close_time=close_time)
     except GbpRefused as exc:
         return _refuse(args, exc)
     by = _by(args)
@@ -273,8 +281,32 @@ def cmd_special(args) -> int:
         if not api.has_regular_hours(location):
             raise GbpRefused("gbp_regular_hours_missing")
         current = api.periods_of(location)
-        merged, dropped = api.replace_day(current, period)
-        digest = api.digest_of("special", f"locations/{location_id}", period, current)
+        if remove:
+            merged, dropped = api.remove_day(current, day)
+            if not dropped:
+                value = {"ok": True, "changed": False, "location": f"locations/{location_id}",
+                         "date": day.isoformat(), "by": by}
+
+                def render_none(v):
+                    print(f"変えません: locations/{location_id} に {day.isoformat()} の臨時の時間はありません（外す行が無い）")
+                return _emit(value, args, render_none)
+            digest = api.digest_of("special-remove", f"locations/{location_id}", day.isoformat(), current)
+        else:
+            merged, dropped = api.replace_day(current, period)
+            digest = api.digest_of("special", f"locations/{location_id}", period, current)
+        if not args.confirm and remove:
+            title = location.get("title") if isinstance(location.get("title"), str) else "—"
+            lines = [f"変えません（確認の一段目です）: {title}（locations/{location_id}）"]
+            lines += [f"  臨時の時間を外します: {api.period_text(p)}" for p in dropped]
+            lines += [f"  ほかの日の臨時の時間 {len(merged)} 件はそのまま送り直します",
+                      f"  by  : {by}",
+                      "  外したあとは、その日はふだんの営業の時間に戻ります"]
+            return _stage_one(
+                args, digest=digest,
+                payload={"location": f"locations/{location_id}", "removes": dropped,
+                         "special_hours_after": merged, "by": by},
+                lines=lines,
+                again=f"thth gbp special locations/{location_id} --date {day.isoformat()} --remove --by {_quote(by)}")
         if not args.confirm:
             title = location.get("title") if isinstance(location.get("title"), str) else "—"
             what = "置き換え" if dropped else "足し"
@@ -297,10 +329,16 @@ def cmd_special(args) -> int:
     except GbpRefused as exc:
         # 食い違いの断りに今の digest を入れない。返すと、変わった中身を見ないまま打ち直せる（監査 5.27.0 の 6）。
         return _refuse(args, exc, rc=1 if exc.code == "gbp_digest_mismatch" else 2)
-    value = {"ok": True, "changed": True, "location": f"locations/{location_id}", "period": period, "by": by}
+    if remove:
+        value = {"ok": True, "changed": True, "location": f"locations/{location_id}", "removed": dropped, "by": by}
+    else:
+        value = {"ok": True, "changed": True, "location": f"locations/{location_id}", "period": period, "by": by}
 
     def render(v):
-        print(f"送りました: locations/{location_id} の臨時の時間 {api.period_text(period)}（{by}）")
+        if remove:
+            print(f"送りました: locations/{location_id} の臨時の時間 {day.isoformat()} を外しました（{by}）")
+        else:
+            print(f"送りました: locations/{location_id} の臨時の時間 {api.period_text(period)}（{by}）")
         print("次の一手: thth gbp show で Google の今を確かめてください（反映に時間がかかることがあります）")
     return _emit(value, args, render)
 
@@ -447,6 +485,7 @@ def register(sub) -> None:
     p_sp.add_argument("--closed", action="store_true", help="終日休み")
     p_sp.add_argument("--open", default=None, metavar="HH:MM", help="開く時刻")
     p_sp.add_argument("--close", default=None, metavar="HH:MM", help="閉める時刻（24:00 まで・開く時刻より前なら翌日）")
+    p_sp.add_argument("--remove", action="store_true", help="その日の臨時の時間を外す（ふだんの時間に戻す）")
     _write_flags(p_sp)
     p_sp.set_defaults(func=cmd_special)
     p_ps = verbs.add_parser("posts", help="投稿の一覧（保存しない）")
