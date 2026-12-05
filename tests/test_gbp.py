@@ -622,3 +622,61 @@ def test_specialのremoveの一段目のdigestで足す二段目は通らない(
     digest = json.loads(out.out)["digest"]
     rc, out = _special(capsys, "--closed", "--by", "m", "--confirm", digest)
     assert rc == 1 and google.writes() == []
+
+
+# ------------------------------------------------------------------ unpost（12/5 masaru「投稿も消す口を作って試して」）
+
+POST9 = api.V4_BASE + f"{ACC}/{LOC}/localPosts/9"
+
+
+def _with_post(google):
+    google.routes[("GET", POST9)] = (200, {"name": f"{ACC}/{LOC}/localPosts/9", "topicType": "STANDARD",
+                                            "state": "LIVE", "summary": "冬の講座", "createTime": "2026-11-01T00:00:00Z"})
+    google.routes[("DELETE", POST9)] = (200, {})
+
+
+def _unpost(capsys, *extra):
+    return run(["gbp", "unpost", f"{ACC}/{LOC}", "--post", "9", "--by", "masaru", *extra], capsys)
+
+
+def test_unpostの一段目は何も消さず本文とdigestを出す(google, capsys):
+    _with_post(google)
+    rc, out = _unpost(capsys)
+    assert rc == 1, out
+    assert [c for c in google.calls if c["method"] == "DELETE"] == []
+    assert "消しません（確認の一段目です）" in out.out and "冬の講座" in out.out and "戻せません" in out.out
+    assert "digest: " in out.out
+
+
+def test_unpostの二段目はその投稿だけをDELETEする(google, capsys):
+    _with_post(google)
+    rc, out = _unpost(capsys, "--json")
+    digest = json.loads(out.out)["digest"]
+    rc, out = _unpost(capsys, "--confirm", digest)
+    assert rc == 0, out
+    (delete,) = [c for c in google.calls if c["method"] == "DELETE"]
+    assert delete["path"] == POST9 and delete["body"] is None
+    assert "消しました" in out.out
+
+
+def test_unpostは一段目のあとに投稿が替わればdigestで止める(google, capsys):
+    _with_post(google)
+    rc, out = _unpost(capsys, "--json")
+    digest = json.loads(out.out)["digest"]
+    google.routes[("GET", POST9)] = (200, {"name": f"{ACC}/{LOC}/localPosts/9", "topicType": "STANDARD",
+                                            "state": "LIVE", "summary": "別の本文", "createTime": "2026-11-01T00:00:00Z"})
+    rc, out = _unpost(capsys, "--confirm", digest)
+    assert rc == 1
+    assert [c for c in google.calls if c["method"] == "DELETE"] == []
+
+
+def test_unpostは無い投稿をgbp_post_unknownで断る(google, capsys):
+    google.routes[("GET", POST9)] = (404, {"error": {"status": "NOT_FOUND"}})
+    rc, out = _unpost(capsys)
+    assert rc == 2 and "gbp_post_unknown" in out.out + out.err
+
+
+def test_unpostは別の店の投稿の名前を断る(google, capsys):
+    rc, out = run(["gbp", "unpost", LOC, "--post", f"{ACC}/locations/333/localPosts/9", "--by", "m"], capsys)
+    assert rc == 2 and "gbp_post_unknown" in out.out + out.err
+    assert google.calls == []

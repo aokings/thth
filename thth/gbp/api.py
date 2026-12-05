@@ -81,6 +81,17 @@ def parse_location(value) -> tuple[str | None, str]:
     return found.group(1), found.group(2)
 
 
+def parse_post(value, location_id: str) -> tuple[str | None, str]:
+    """投稿の指定（`thth gbp posts` に出る id の数字か `accounts/A/locations/L/localPosts/P`）→ (account か None, 投稿 id)。"""
+    text = value.strip() if isinstance(value, str) else ""
+    if re.fullmatch(r"[0-9]{1,32}", text):
+        return None, text
+    m = re.fullmatch(r"accounts/([0-9]{1,32})/locations/([0-9]{1,32})/localPosts/([0-9]{1,32})", text)
+    if m and m.group(2) == location_id:
+        return m.group(1), m.group(3)
+    raise GbpRefused("gbp_post_unknown", "post_id_invalid")
+
+
 def parse_date(value) -> datetime.date:
     try:
         return datetime.date.fromisoformat(str(value or ""))
@@ -486,6 +497,21 @@ class Client:
                         "action": _text(action.get("actionType")), "action_url": _text(action.get("url"))})
         return out
 
+    def post(self, account_id: str, location_id: str, post_id: str) -> dict:
+        """投稿を 1 つ読む。無ければ（404）gbp_post_unknown。"""
+        url = V4_BASE + f"accounts/{account_id}/locations/{location_id}/localPosts/{post_id}"
+        try:
+            item = self.call("GET", url)
+        except GbpRefused as exc:
+            if exc.code == "gbp_location_unknown":
+                raise GbpRefused("gbp_post_unknown", exc.detail) from None
+            raise
+        if not isinstance(item.get("name"), str):
+            raise GbpRefused("gbp_response_invalid")
+        return {"name": _text(item.get("name")), "topic": _text(item.get("topicType")),
+                "state": _text(item.get("state")), "summary": _text(item.get("summary")),
+                "created": _text(item.get("createTime")), "link": _https(item.get("searchUrl"))}
+
     # ---- 書く（cli.py の二段確認の二段目からだけ呼ぶ）
 
     def patch_special(self, location_id: str, periods: list[dict]) -> dict:
@@ -495,3 +521,7 @@ class Client:
     def create_post(self, account_id: str, location_id: str, body: dict) -> dict:
         url = V4_BASE + f"accounts/{account_id}/locations/{location_id}/localPosts"
         return self.call("POST", url, body, write=True)
+
+    def delete_post(self, account_id: str, location_id: str, post_id: str) -> dict:
+        url = V4_BASE + f"accounts/{account_id}/locations/{location_id}/localPosts/{post_id}"
+        return self.call("DELETE", url, write=True)

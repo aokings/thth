@@ -13,6 +13,8 @@
                                                     ふつうの投稿（STANDARD・日本語）を 1 つ出す（二段確認）
     thth gbp post <店> --event 題 --start "YYYY-MM-DD HH:MM" --end "YYYY-MM-DD HH:MM" --text 本文 … --by 名前 [--confirm D]
                                                     イベントの投稿（EVENT・題と始まりと終わり）を 1 つ出す（二段確認）
+    thth gbp unpost <店> --post <id> --by 名前 [--confirm D]
+                                                    投稿を 1 つ消す（二段確認・戻せない）
 
 <店> は `locations/123…`（`thth gbp locations` に出る）か `accounts/…/locations/…`。
 
@@ -38,7 +40,7 @@ from .. import jst, redact, refusal
 from . import api, auth
 from .wire import GbpRefused
 
-VERBS = ("auth", "doctor", "locations", "show", "special", "posts", "post")
+VERBS = ("auth", "doctor", "locations", "show", "special", "posts", "post", "unpost")
 # Google から来た店の名前・本文に端末を操る字（ESC など）が入っていても、そのまま端末に出さない
 # （監査 5.27.0 の 11）。改行とタブは残す。JSON は json.dumps が先に逃がすので形は変わらない。
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x9b]")
@@ -366,7 +368,8 @@ def cmd_posts(args) -> int:
         for r in v["posts"]:
             summary = (r["summary"] or "").replace("\n", " ")
             summary = summary if len(summary) <= 60 else summary[:60] + "…"
-            print(f"  {r['created'] or '—'}  {STATE_JA.get(r['state'], r['state'] or '—')}  {r['topic'] or '—'}  {summary}")
+            pid = (r["name"] or "").rsplit("/", 1)[-1] or "—"
+            print(f"  {r['created'] or '—'}  {STATE_JA.get(r['state'], r['state'] or '—')}  {r['topic'] or '—'}  id {pid}  {summary}")
             if r["link"]:
                 print(f"    {r['link']}")
     return _emit(value, args, render)
@@ -431,8 +434,55 @@ def cmd_post(args) -> int:
 
     def render(v):
         print(f"出しました: {v['location']}（{STATE_JA.get(v['state'], v['state'] or '—')}・{by}）")
+        if isinstance(v["post"], str):
+            print(f"  投稿: {v['post']}（消すなら thth gbp unpost {v['location']} --post {v['post'].rsplit('/', 1)[-1]} --by 名前）")
         if v["link"]:
             print(f"  {v['link']}")
+    return _emit(value, args, render)
+
+
+# ------------------------------------------------------------------ unpost（二段）
+
+def cmd_unpost(args) -> int:
+    try:
+        account_id, location_id = api.parse_location(args.location)
+        post_account, post_id = api.parse_post(args.post, location_id)
+    except GbpRefused as exc:
+        return _refuse(args, exc)
+    by = _by(args)
+    if by is None:
+        return _no_by(args)
+    try:
+        client = _client(args)
+        account_id = account_id or post_account or _account_id(client, None, location_id)
+        if post_account and post_account != account_id:
+            raise GbpRefused("gbp_post_unknown", "post_id_invalid")
+        parent = f"accounts/{account_id}/locations/{location_id}"
+        post = client.post(account_id, location_id, post_id)
+        # 読んだ投稿の中身を digest に入れる。一段目のあとに替わった・消えた投稿を、見ないまま消さない。
+        digest = api.digest_of("unpost", parent, post_id, post)
+        if not args.confirm:
+            summary = (post["summary"] or "").replace("\n", " ")
+            summary = summary if len(summary) <= 80 else summary[:80] + "…"
+            lines = [f"消しません（確認の一段目です）: {parent}",
+                     f"  消す投稿: id {post_id}（{post['created'] or '—'}・{STATE_JA.get(post['state'], post['state'] or '—')}"
+                     f"・{post['topic'] or '—'}）",
+                     f"  本文: {summary}",
+                     f"  by  : {by}",
+                     "  消した投稿は戻せません（同じ中身を出し直すと、新しい投稿になります）"]
+            return _stage_one(args, digest=digest, payload={"location": parent, "post": post, "by": by},
+                              lines=lines,
+                              again=f"thth gbp unpost {parent} --post {post_id} --by {_quote(by)}")
+        if args.confirm != digest:
+            raise GbpRefused("gbp_digest_mismatch")
+        client.delete_post(account_id, location_id, post_id)
+    except GbpRefused as exc:
+        return _refuse(args, exc, rc=1 if exc.code == "gbp_digest_mismatch" else 2)
+    value = {"ok": True, "changed": True, "location": parent, "deleted": post.get("name"), "by": by}
+
+    def render(v):
+        print(f"消しました: {v['deleted']}（{by}）")
+        print("次の一手: thth gbp posts で一覧から消えたのを確かめてください（反映に時間がかかることがあります）")
     return _emit(value, args, render)
 
 
@@ -504,3 +554,9 @@ def register(sub) -> None:
     p_post.add_argument("--end", default=None, metavar="YYYY-MM-DD HH:MM", help="イベントの終わり（始まりより後）")
     _write_flags(p_post)
     p_post.set_defaults(func=cmd_post)
+    p_un = verbs.add_parser("unpost", help="投稿を 1 つ消す（二段確認・戻せない）")
+    p_un.add_argument("location", metavar="店", help=_LOC_HELP)
+    p_un.add_argument("--post", required=True, metavar="id",
+                      help="消す投稿（thth gbp posts に出る id か accounts/…/localPosts/…）")
+    _write_flags(p_un)
+    p_un.set_defaults(func=cmd_unpost)

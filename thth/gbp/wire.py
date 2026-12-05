@@ -30,7 +30,7 @@ REASONS = frozenset((
     # Google の断り
     "gbp_location_unknown", "gbp_permission_denied", "gbp_not_allowlisted", "gbp_api_not_enabled",
     "gbp_authentication_error", "gbp_quota_exceeded", "gbp_request_rejected", "gbp_unavailable",
-    "gbp_response_invalid",
+    "gbp_response_invalid", "gbp_post_unknown",
 ))
 # 詳細に入れてよい語の形（Google の理由の名前・API の名前・HTTP の数・静的な語）。
 _DETAIL = re.compile(r"[A-Za-z0-9_.: -]{1,80}\Z")

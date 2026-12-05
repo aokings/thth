@@ -1,6 +1,6 @@
 """断りの目録の項目（Google ビジネス プロフィールの口・`thth/gbp/`）。thth/refusal_catalog.py が読む。
 
-`thth gbp auth|doctor|locations|show|special|posts|post` が出す符丁（`thth/gbp/wire.py` の `REASONS`）。
+`thth gbp auth|doctor|locations|show|special|posts|post|unpost` が出す符丁（`thth/gbp/wire.py` の `REASONS`）。
 Google の断り（HTTP の数・`error.status`・`error.details[].reason`・上限の値）は `thth/gbp/api.py` の `refusal_for` が
 ここの符丁に写し、Google の理由の名前を詳細として 1 行目の（）に添える。
 
@@ -146,6 +146,11 @@ ENTRIES = {
         _SHOW,
         "確かめてから打ち直すと、同じ投稿が 2 つ並ぶことを避けられます。"),
     # ------------------------------------------------------------------ Google の断り
+    "gbp_post_unknown": dict(_entry(
+        "その投稿が、この店に見つかりません（もう消えたか、id の写し違いか、別の店の投稿です。詳細の（）に Google の理由）。",
+        "もう消えているなら、それで済んでいます。残っている投稿なら、thth gbp posts <店> で id を見て、その id で打ち直してください。",
+        "thth gbp posts <店>",
+        "消す前に thth gbp posts で本文と日付を見て選ぶと、取り違えが起きません。"), since="6.3.1"),
     "gbp_location_unknown": _entry(
         "その店が見つからないか、この Google アカウントの見える店の中にありません。",
         "thth gbp locations で、このアカウントが持つか任された店の id を確かめて打ち直してください。",
