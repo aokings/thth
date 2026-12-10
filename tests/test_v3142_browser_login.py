@@ -323,7 +323,26 @@ def test_ラッパは_login_logout_だけ手元の_thth_に渡す(shims, argv):
     assert log == "local " + " ".join(argv) + "\n", "PATH 上のラッパ自身は飛ばし、手元の thth を使う"
 
 
-@pytest.mark.parametrize("argv", [["posts", ACCOUNT], ["account", "status", ACCOUNT], ["loginx"], []])
+# 6.4.2: Google の読む道具も手元（鍵は手元にだけある・SEO 12/10 #12204 で VM へ送られ gads_client_missing）。
+@pytest.mark.parametrize("argv", [["gads", "keywords", "--customer", "1", "--seed", "語"], ["gsc", "sites"],
+                                  ["gbp", "locations"], ["--json", "gads", "accounts"]])
+def test_ラッパは_Google_の読む道具を手元の_thth_に渡す(shims, argv):
+    rc, log = call_wrapper(shims, *argv)
+    assert rc == 0
+    assert log == "local " + " ".join(argv) + "\n", "鍵の無い VM へ送らない"
+
+
+def test_手元行きの命令はラッパの表と_command_scope_の_LOCAL_がそろう():
+    import re
+    from thth import command_scope
+    text = WRAPPER.read_text()
+    routed = set(re.search(r'case "\$TOP" in\n\s*([a-z|]+)\)', text).group(1).split("|"))
+    google = {"gads", "gsc", "gbp"}
+    assert google <= routed and {"login", "logout"} <= routed
+    assert all(command_scope.TOP[name] == command_scope.LOCAL for name in routed)
+
+
+@pytest.mark.parametrize("argv", [["posts", ACCOUNT], ["account", "status", ACCOUNT], ["loginx"], ["gadsx"], []])
 def test_ラッパはそれ以外を今までどおり_VM_へ(shims, argv):
     rc, log = call_wrapper(shims, *argv)
     assert rc == 0

@@ -19,8 +19,22 @@ set -euo pipefail
 # 手元の `~/.config/thth/remote.json` に鍵を置く命令で、VM で打つと VM に置かれてしまう。
 # それ以外は今までどおり VM。遠くの道（remote.json）を手元で確かめるときは `python3 -m thth …` か
 # pip の `thth` の絶対パスで打つ（このラッパは VM 行き）。
-case "${1:-}" in
-  login|logout)
+# 6.4.2: Google の読む道具 `gads`・`gsc`・`gbp` も手元へ（`thth/command_scope.py` で LOCAL）。鍵（client の JSON と
+# refresh token）は手元の `~/.config/thth/` にだけあり、VM へ送ると `gads_client_missing` で止まる（SEO 12/10 #12204）。
+# 命令の名は、先頭の旗（`--json`・`--lane <レーン>` など）を飛ばした最初の引数（VM の `cli._require_workspace_name` と
+# 同じ見方・監査 6.1.0 の軽い 9）。`thth --json admin …` も admin と見分け、main を付けない。
+TOP=""
+SKIP_NEXT=""
+for arg in "$@"; do
+  if [ -n "$SKIP_NEXT" ]; then SKIP_NEXT=""; continue; fi
+  case "$arg" in
+    --lane) SKIP_NEXT=1 ;;
+    -*) ;;
+    *) TOP="$arg"; break ;;
+  esac
+done
+case "$TOP" in
+  login|logout|gads|gsc|gbp)
     if [ -n "${THTH_LOCAL:-}" ]; then
       exec "$THTH_LOCAL" "$@"
     fi
@@ -49,18 +63,6 @@ REMOTE='PATH="$HOME/.local/bin:$PATH"; exec thth'
 # 開く段取りに「ラッパの既定の main を外し、~/.local/bin/thth を差し替える」を入れてある。
 # 括りをまたぐ常駐と管理者の命令（`cli.NO_NAME_COMMANDS`）には付けない。
 # WRAPPER_DEFAULT_MAIN_UNTIL=7.0.0
-# 命令の名は、先頭の旗（`--json`・`--lane <レーン>` など）を飛ばした最初の引数（VM の `cli._require_workspace_name` と
-# 同じ見方・監査 6.1.0 の軽い 9）。`thth --json admin …` も admin と見分け、main を付けない。
-TOP=""
-SKIP_NEXT=""
-for arg in "$@"; do
-  if [ -n "$SKIP_NEXT" ]; then SKIP_NEXT=""; continue; fi
-  case "$arg" in
-    --lane) SKIP_NEXT=1 ;;
-    -*) ;;
-    *) TOP="$arg"; break ;;
-  esac
-done
 if [ -z "${THTH_WS:-}" ]; then
   case "$TOP" in
     maintain|worker|tick|serve-reports|systemd|admin) ;;
