@@ -295,6 +295,11 @@ class ThreadsAdapter(base.Adapter):
     # `account_insights`（アカウント単位の日次）を**持つのは Threads だけ**
     # （T3 の配線 2026-09-13）。`collect._collect_account_daily()` はこの語を見て
     # 呼ぶかどうかを決める——無い媒体で毎回 `errors` に積むのをやめるため。
+    # 口座の日次を読む回（その日の何日後か・`collect._reread_account_daily`）。表示は翌日で合うが、
+    # いいね・クリックは数日のうちに増える（12/12 に 3 口座で見た）。
+    DAILY_READ_DAYS = (1, 3, 8)
+    # 過去の日を訊いても**今の数**が返る物（読み直しで上書きしない）。
+    DAILY_POINT_IN_TIME = ("followers_count", "follower_demographics")
     CAPABILITIES = frozenset({"topic", "link_preview", "views", "quota", "refresh",
                               "recent_posts", "account_insights"})
     # **v2.1-A（設計 v2 §4.3・2026-09-14）: 読み取りの口 3 つと `inbox`。**

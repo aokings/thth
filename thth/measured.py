@@ -465,7 +465,8 @@ def load(account_name: str, *, observation_metadata: bool = False) -> dict:
             if any(r.get("account") not in (None, account_name) for r in rows):
                 broken.append(name)
                 continue
-            for row in rows:
+            from .collect import latest_daily_rows
+            for row in latest_daily_rows(rows):   # 読み直した日は、足された新しい行の数を使う
                 seen_daily_metrics.update((row.get("metrics") or {}).keys())
                 account_daily.append({
                     "date": row.get("date"), "metrics": row.get("metrics"),
@@ -478,6 +479,7 @@ def load(account_name: str, *, observation_metadata: bool = False) -> dict:
                     # （関東の 10/22 の 1,153）。`tags` と同じ筋で、行に無ければ鍵ごと足さない。
                     **({"collected_at": row.get("collected_at")}
                        if row.get("collected_at") else {}),
+                    **({"reread": True} if row.get("reread") is True else {}),
                 })
 
     # **投稿が 1 件も無いのと、あるのに指標が欠けているのは違う**（運用指摘

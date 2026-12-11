@@ -5216,6 +5216,9 @@ def cmd_collect(args) -> int:
     """
     names = [args.account] if args.account else accounts_mod.list_account_names()
     as_json = bool(getattr(args, "json", False))
+    if getattr(args, "daily_again", False) and not args.account:
+        print("--daily-again は口座を 1 つ指定したときだけです（thth collect <口座> --daily-again）", file=sys.stderr)
+        return 2
     if as_json and not args.account:
         print("--json は口座を 1 つ指定したときだけです（thth collect <口座> --json）", file=sys.stderr)
         return 2
@@ -5223,7 +5226,9 @@ def cmd_collect(args) -> int:
     for name in names:
         # **手で打った採取も runs に残す**（引継ぎ 2026-09-15 §3-D）。
         rc = collect_mod.run_collect(name, log=(lambda line: print(line, file=sys.stderr)) if as_json else print,
-                                      trigger=collect_mod.TRIGGER_MANUAL)
+                                      trigger=collect_mod.TRIGGER_MANUAL,
+                                      **({"mode": collect_mod.MODE_DAILY_AGAIN}
+                                         if getattr(args, "daily_again", False) else {}))
         worst = max(worst, rc)
     if as_json and worst == 0:
         # 採ったあとの数字（`thth measured --json` と同じ形・遠くの道の `collect` と同じ）。
@@ -6259,6 +6264,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_collect = sub.add_parser(
         "collect", help="数と返信を採る（経過時間の刻みで・thth run が自動で呼びます）")
     p_collect.add_argument("account", nargs="?")
+    p_collect.add_argument("--daily-again", dest="daily_again", action="store_true",
+                           help="口座の日次だけを、台帳にある過去の日（88 日前まで）で読み直す"
+                                "（前の行は消さず、読み直した行を足す）")
     p_collect.set_defaults(func=cmd_collect)
 
     p_pull = sub.add_parser(

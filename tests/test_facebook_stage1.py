@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import inspect
+import datetime
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,6 +213,102 @@ def test_collectは取れない指標を行のunavailableに分けて残す(tmp_
     row = json.loads(Path(path).read_text().splitlines()[0])
     assert row["metrics"] == {"page_follows": 5, "followers_count": 5}
     assert row["unavailable"] == {"page_views_total": "x"} and errors == []
+
+
+class _Days:
+    """日ごとの数を持ち、訊かれた日を控える偽の媒体（日の締めのあとに数が増える）。"""
+    DAILY_READ_DAYS = fb.FacebookAdapter.DAILY_READ_DAYS if hasattr(fb, "FacebookAdapter") else (2, 4, 8)
+    value, fail = 0, False
+
+    def __init__(self):
+        self.asked = []
+
+    def capabilities(self):
+        return {"account_insights"}
+
+    def account_insights(self, user_id, *, since, until):
+        day = jst.to_jst(datetime.datetime.fromtimestamp(int(since), tz=datetime.timezone.utc)).date()
+        assert int(until) - int(since) == 86400
+        self.asked.append(day.isoformat())
+        if self.fail:
+            raise base.AdapterError("down")
+        return {"page_media_view": self.value, "followers_count": self.value}
+
+
+def _at(text):
+    return datetime.datetime.fromisoformat(text + "+09:00")
+
+
+def _rows_of(folder):
+    return [json.loads(line) for f in sorted(Path(folder).glob("*.ndjson")) for line in f.read_text().splitlines()]
+
+
+def test_頁の日次は日の締めのあとに読み数日は読み直して行を足す(tmp_path, monkeypatch):
+    from thth import collection_context
+    monkeypatch.setattr(collect.accounts_mod, "load_token", lambda cfg: {"user_id": PAGE})
+    fake, errors = _Days(), []
+
+    def run(now):
+        for call in (collect._collect_account_daily, collect._reread_account_daily):
+            call("alpha", {}, fake, now=_at(now), errors=errors, account_dir=str(tmp_path))
+
+    run("2026-11-30T00:05:00")                       # 2 日前の 11/28 を初めて読む（翌日には読まない）
+    assert fake.asked == ["2026-11-28"]
+    fake.value = 323
+    run("2026-12-01T00:05:00")
+    run("2026-12-01T09:00:00")
+    assert fake.asked == ["2026-11-28", "2026-11-29"]
+    run("2026-12-02T00:05:00")                       # 4 日後に読み直す
+    run("2026-12-02T12:00:00")                       # 同じ回は 1 度だけ
+    assert fake.asked == ["2026-11-28", "2026-11-29", "2026-11-30", "2026-11-28"]
+    rows = [r for r in _rows_of(tmp_path) if r["date"] == "2026-11-28"]
+    assert [r["metrics"]["page_media_view"] for r in rows] == [0, 323]
+    assert "reread" not in rows[0] and rows[1]["reread"] is True
+    assert rows[1]["replaces"] == rows[0]["collected_at"]
+    latest = [r for r in collect.latest_daily_rows(_rows_of(tmp_path)) if r["date"] == "2026-11-28"]
+    assert [r["metrics"]["page_media_view"] for r in latest] == [323]
+    got = collection_context.followers("alpha", tmp_path, _at("2026-12-02T12:00:00"))
+    assert got["followers_count_at"].startswith("2026-12-02") and errors == []
+
+
+def test_過去の日をまとめて読み直しもう一度打っても増えない(tmp_path, monkeypatch):
+    monkeypatch.setattr(collect.accounts_mod, "load_token", lambda cfg: {"user_id": PAGE})
+    monkeypatch.setattr(collect.accounts_mod, "load_account", lambda name: {"media": "facebook"})
+    monkeypatch.setattr(collect.accounts_mod, "data_dirs", lambda cfg, name: {"insights_account": str(tmp_path)})
+    from thth import leave_gate
+    monkeypatch.setattr(leave_gate, "bind", lambda adapter, cfg: adapter)
+    old = [{"account": "alpha", "date": d, "collected_at": c + "T00:05:00+09:00",
+            "metrics": {"page_media_view": 0, "only_before": 9}}
+           for d, c in (("2026-10-31", "2026-11-01"), ("2026-11-01", "2026-11-02"), ("2026-12-11", "2026-12-12"))]
+    for row in old:
+        with open(tmp_path / f"alpha-{row['date'][:7]}.ndjson", "a") as f:
+            f.write(json.dumps(row) + "\n")
+    fake, now = _Days(), _at("2026-12-12T10:00:00")
+    fake.fail = True
+    out = collect._collect_daily_again("alpha", adapter=fake, now=now, log=print)
+    assert out["errors"] and out["touched"] == [] and fake.asked == ["2026-10-31"]   # 失敗したら止まる
+    fake.fail, fake.value, fake.asked = False, 5, []
+    out = collect._collect_daily_again("alpha", adapter=fake, now=now, log=print)
+    assert fake.asked == ["2026-10-31", "2026-11-01"]          # 締まっていない 12/11 は読まない
+    assert len(out["touched"]) == 2 and out["errors"] == []
+    rows = _rows_of(tmp_path)
+    assert all(row in rows for row in old) and len(rows) == 5  # 元の行はそのまま
+    assert {r["metrics"]["only_before"] for r in rows if r.get("reread")} == {9}
+    assert collect._collect_daily_again("alpha", adapter=fake, now=now, log=print)["touched"] == []
+
+
+def test_読み直しでThreadsのフォロワー数は初めに読んだ値のまま(tmp_path, monkeypatch):
+    from thth.adapters import instagram, threads
+    monkeypatch.setattr(collect.accounts_mod, "load_token", lambda cfg: {"user_id": PAGE})
+    for cls in (threads.ThreadsAdapter, instagram.InstagramAdapter):
+        assert cls.DAILY_READ_DAYS[0] == 1 and "followers_count" in cls.DAILY_POINT_IN_TIME
+    fake = _Days()
+    fake.DAILY_READ_DAYS, fake.DAILY_POINT_IN_TIME = (1, 3, 8), ("followers_count",)
+    fake.value = 1
+    collect._collect_account_daily("alpha", {}, fake, now=_at("2026-12-10T00:05:00"), errors=[], account_dir=str(tmp_path))
+    fake.value = 7
+    collect._reread_account_daily("alpha", {}, fake, now=_at("2026-12-12T00:05:00"), errors=[], account_dir=str(tmp_path))
+    assert _rows_of(tmp_path)[-1]["metrics"] == {"page_media_view": 7, "followers_count": 1}
 
 
 def test_collectは指標が1つも取れなければ書かずにerrorsに名前を言う(tmp_path, monkeypatch):

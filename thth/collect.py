@@ -67,6 +67,7 @@ AGE_MARKS_HOURS = [1, 6, 24, 72, 168, 720]
 # 口座の回のわけ（6.2.0）: 全部（刻み・取り直し・言及・日次・Webhook）／Webhook で届いた分だけ台帳に写す。
 MODE_FULL = "full"
 MODE_WEBHOOK = "webhook"
+MODE_DAILY_AGAIN = "daily_again"   # 口座の日次だけを、台帳にある過去の日まで読み直す（`--daily-again`）
 # Replies retain their existing five marks and configurable collection window.
 REPLY_MARKS_HOURS = [1, 6, 24, 72, 168]
 # Webhook（Meta 計画 段 6）でコメントが届いている口座の巡回の刻み。届いた分は台帳に写るので、
@@ -876,6 +877,8 @@ def collect_once(account_name: str, *, adapter, now=None, log=print, mode: str =
     （返信・Threads の `delete`）だけを走らせる。刻み・取り直し・言及・日次は数字の時刻か全件の見直しの回。"""
     from . import x_archive
     with x_archive.unattended():
+        if mode == MODE_DAILY_AGAIN:
+            return _collect_daily_again(account_name, adapter=adapter, now=now, log=log)
         if mode == MODE_WEBHOOK:
             return _collect_webhook_only(account_name, adapter=adapter, now=now, log=log)
         return _collect_once(account_name, adapter=adapter, now=now, log=log)
@@ -1377,6 +1380,8 @@ def _collect_once(account_name: str, *, adapter, now=None, log=print) -> dict:
                                            account_dir=dirs["insights_account"])
     if account_path:
         touched.append(account_path)
+    touched.extend(_reread_account_daily(account_name, account_cfg, adapter, now=now, errors=errors,
+                                         account_dir=dirs["insights_account"]))
 
     return {"touched": sorted(set(touched)), "posts": posts_seen, "errors": errors,
             "inbox": inbox_state, "next_at": jst.iso(next_mark_at[0]) if next_mark_at[0] else None,
@@ -1746,14 +1751,109 @@ def _collect_account_daily(account_name, account_cfg, adapter, *, now, errors,
     if "account_insights" not in (capabilities or set()):
         return None
 
-    yesterday = (now - datetime.timedelta(days=1)).date()
-    path = os.path.join(account_dir,
-                        f"{account_name}-{yesterday.strftime('%Y-%m')}.ndjson")
-    day = yesterday.isoformat()
-    if any(row.get("date") == day for row in _read_ndjson(path)):
+    # 最初に読むのは、その媒体の 1 日が締まってから（`DAILY_READ_DAYS`・facebook は 2 日後）。
+    target = (jst.to_jst(now) - datetime.timedelta(days=_daily_read_days(adapter)[0])).date()
+    path = _daily_path(account_dir, account_name, target)
+    if any(row.get("date") == target.isoformat() for row in _read_ndjson(path)):
         return None
+    row = _read_account_day(account_name, account_cfg, adapter, target, now=now, errors=errors)
+    if row is None:
+        return None
+    _append_ndjson(path, [row])
+    return path
 
-    start = datetime.datetime.combine(yesterday, datetime.time(0, 0), tzinfo=jst.JST)
+
+# Meta の insights は since・until で 90 日まで。それより古い日は読み直さない（端は余らせる）。
+DAILY_AGAIN_MAX_DAYS = 88
+
+
+def _daily_read_days(adapter) -> tuple:
+    """日次を読む回（その日から何日後か）。1 つ目が最初の読み、あとは読み直し。名乗らない媒体は翌日に 1 回。"""
+    return tuple(getattr(adapter, "DAILY_READ_DAYS", None) or (1,))
+
+
+def _daily_path(account_dir, account_name, day) -> str:
+    return os.path.join(account_dir, f"{account_name}-{day.strftime('%Y-%m')}.ndjson")
+
+
+def latest_daily_rows(rows) -> list:
+    """同じ日付の行が複数あれば、**後から足した行**（読み直し・`reread`）だけを返す。元の行は台帳に残る。"""
+    out, at = [], {}
+    for row in rows:
+        day = row.get("date") if isinstance(row, dict) else None
+        if isinstance(day, str) and day in at:
+            out[at[day]] = row
+            continue
+        if isinstance(day, str):
+            at[day] = len(out)
+        out.append(row)
+    return out
+
+
+def _reread_account_daily(account_name, account_cfg, adapter, *, now, errors, account_dir,
+                          back_days: int | None = None) -> list:
+    """台帳にある日を読み直し、`reread: true` の行を**足す**（前の行は消さない・12/12）。
+
+    媒体の数は翌日の 0 時台にはまだ締まっていない（facebook の 1 日は日本時間 16〜17 時に終わり、そのとき
+    読むと 0 が残った）。`DAILY_READ_DAYS` の回を過ぎていて、その回より前にしか読んでいない日だけを読む。
+    途中で失敗したら、そこまでを残して止める（次の採取が続きを読む）。
+    """
+    days = _daily_read_days(adapter)
+    if len(days) < 2:
+        return []
+    today = jst.to_jst(now).date()
+    touched = []
+    for back in range(back_days or days[-1], days[0] - 1, -1):
+        day = today - datetime.timedelta(days=back)
+        path = _daily_path(account_dir, account_name, day)
+        rows = [r for r in _read_ndjson(path) if r.get("date") == day.isoformat()]
+        if not rows:
+            continue
+        last = rows[-1]
+        seen = jst.parse(last.get("collected_at")) if isinstance(last.get("collected_at"), str) else None
+        due = day + datetime.timedelta(days=max(d for d in days if d <= back))
+        if seen is not None and jst.to_jst(seen).date() >= due:
+            continue
+        before = len(errors)
+        row = _read_account_day(account_name, account_cfg, adapter, day, now=now, errors=errors)
+        if row is None:
+            if len(errors) > before:
+                break
+            continue
+        # 前に取れて今回取れなかった数は、前の行の数を残す（0 や欠けで上書きしない）。
+        old = last.get("metrics") if isinstance(last.get("metrics"), dict) else {}
+        kept = {k: v for k, v in old.items() if k not in row["metrics"]}
+        # その日の数でなく**読んだ時点の数**（Threads・Instagram のフォロワー）は、初めに読んだ値のまま。
+        kept.update({k: old[k] for k in getattr(adapter, "DAILY_POINT_IN_TIME", ()) or () if k in old})
+        row["metrics"] = {**row["metrics"], **kept}
+        row["reread"] = True
+        row["replaces"] = last.get("collected_at")
+        _append_ndjson(path, [row])
+        touched.append(path)
+    return sorted(set(touched))
+
+
+def _collect_daily_again(account_name, *, adapter, now, log) -> dict:
+    """`thth collect <口座> --daily-again`: 口座の日次だけを、読み直せる所まで読み直す。"""
+    from . import leave_gate
+    now = now if now is not None else jst.now_jst()
+    account_cfg = accounts_mod.load_account(account_name)
+    adapter = leave_gate.bind(adapter, account_cfg)
+    errors: list = []
+    touched: list = []
+    if len(_daily_read_days(adapter)) < 2:
+        log(f"{account_name}: この媒体の日次は読み直しません（読み直す媒体は facebook・instagram・threads）")
+    else:
+        touched = _reread_account_daily(
+            account_name, account_cfg, adapter, now=now, errors=errors, back_days=DAILY_AGAIN_MAX_DAYS,
+            account_dir=accounts_mod.data_dirs(account_cfg, account_name)["insights_account"])
+    return {"touched": touched, "posts": 0, "errors": errors, "inbox": None, "next_at": None, "follow": None}
+
+
+def _read_account_day(account_name, account_cfg, adapter, target, *, now, errors) -> dict | None:
+    """`target` の 1 日を媒体に訊いて台帳の 1 行を作る（書かない）。読めなければ None。"""
+    day = target.isoformat()
+    start = datetime.datetime.combine(target, datetime.time(0, 0), tzinfo=jst.JST)
     end = start + datetime.timedelta(days=1)
     token = accounts_mod.load_token(account_cfg) or {}
     user_id = token.get("user_id") or account_cfg.get("user_id")
@@ -1779,8 +1879,7 @@ def _collect_account_daily(account_name, account_cfg, adapter, *, now, errors,
     row = {"account": account_name, "date": day, "collected_at": jst.iso(now), "metrics": metrics}
     if unavailable:
         row["unavailable"] = unavailable
-    _append_ndjson(path, [row])
-    return path
+    return row
 
 
 # **誰がこの採取を始めたか**（`runs` の `trigger`・引継ぎ 2026-09-15 §3-D）。

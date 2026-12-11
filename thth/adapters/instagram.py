@@ -165,6 +165,11 @@ class InstagramAdapter(fb.FacebookAdapter):
     # 計画 Meta 全部盛り M3: `embed`（oEmbed）・`public_search`（ハッシュタグ）・`profile_lookup`（他のプロ口座の
     # 公開の数）・`upcoming_events`（自分の予定）。どれも読むだけで、答えは画面に出すだけ（保存しない）。
     # 計画 Meta 全部盛り M4: `like`（`thth like`・1 段・戻せる）・`direct_messages`（`thth dm`・IG の受信箱）。
+    # 口座の日次を読む回（その日の何日後か・`collect._reread_account_daily`）。反応はあとから増える
+    # （kopicha-ig の 11/8 は 0 → 1）。
+    DAILY_READ_DAYS = (1, 3, 8)
+    # 過去の日を訊いても**今の数**が返る物（読み直しで上書きしない）。
+    DAILY_POINT_IN_TIME = ("followers_count", "follower_demographics")
     CAPABILITIES: frozenset = frozenset({"recent_posts", "thread_read", "views", "account_insights",
                                          "carousel", "hide_reply", "comment_control", "quota", "embed",
                                          "public_search", "profile_lookup", "upcoming_events", "like",

@@ -327,6 +327,9 @@ class FacebookAdapter(base.Adapter):
     # 計画 Meta 全部盛り M4（書く最小の口・`thth/meta_write.py`）: `page_cta`（行動ボタンを読む・消す）・
     # `live_video`（ライブ配信の宛先を作る・終える）・`direct_messages`（Messenger の受信箱を読む・24 時間の窓の
     # 中で返す・コメントへの非公開の返事）。本文は端末に出すだけで保存しない。
+    # 口座の日次を読む回（その日の何日後か・`collect._reread_account_daily`）。Meta の 1 日は太平洋時間で、
+    # 日本時間の翌日 16〜17 時に終わる。翌日 0 時台に読むと 0 が返り、そのまま残った（12/12: 384 が 22 だった）。
+    DAILY_READ_DAYS = (2, 4, 8)
     CAPABILITIES: frozenset = frozenset({"recent_posts", "thread_read", "views", "link_preview",
                                          "account_insights", "carousel", "edit_post", "hide_reply",
                                          "quota", "inbox", "mentions", "embed", "public_search",

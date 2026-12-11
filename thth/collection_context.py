@@ -40,6 +40,7 @@ def followers(account, account_dir, now):
     for row in rows:
         if not isinstance(row,dict):return None
         if row.get('account')!=account:continue
+        if row.get('reread') is True:continue   # 過去の日の読み直し。今のフォロワー数ではない
         try:at=jst.parse(row.get('collected_at'))
         except (ValueError,TypeError,OverflowError):return None
         if at is None:return None
