@@ -111,14 +111,6 @@ PAGE_DAILY_METRICS = (
 # ほかの媒体の日次と同じ名前でも持つ指標（`collection_context` の `followers_count`）。
 # `page_follows` は「ページのフォロワーの数」（L2: insights の参照）。
 PAGE_DAILY_ALIASES = {"page_follows": "followers_count"}
-# 頁の数（insights）は「いいね」が 100 以上の頁だけ（L2: graph-api/reference/insights の Limitations
-# 「Page Insights data is only available on Pages with 100 or more likes」）。満たない頁に Meta は断らず
-# **0 を返す**（12/12 実物の 4 頁。kopicha-fb は投稿の表示 341・いいね 47 の頃に頁の表示 17・反応 3）。
-# 0 を「見られていない」と読ませないため、数でなく「測れない」にする。投稿ごとの数には当てない
-# （文書に書かれておらず、同じ頁で実物の数が返っている）。
-PAGE_INSIGHTS_MIN_LIKES = 100
-PAGE_INSIGHTS_UNMEASURABLE = "測れない（いいね 100 未満の頁）"
-PAGE_COUNT_FIELDS = "fan_count,followers_count"
 
 RECENT_POSTS_MAX = 100
 # コメントの頁を辿る上限（1 頁 100 件 × 50 頁）。越えたら**黙って切らず** loud に断る。
@@ -1326,22 +1318,6 @@ class FacebookAdapter(base.Adapter):
         return (getattr(exc, "failure", None) in ("network", meta_errors.RATE_LIMITED)
                 or (getattr(exc, "http_status", None) or 0) >= 500)
 
-    def _page_counts(self) -> dict:
-        """頁そのものの欄の、いいね（`fan_count`）とフォロワー（`followers_count`）の数。
-
-        insights と違い、100 未満の頁でも本当の数が返る。断られたら空（`mask_small_page` は insights の
-        フォロワー数で判じる）。網・5xx・量の制限は上げる（その日は記録せず取り直す）。
-        """
-        try:
-            body = self._get(f"/{self.page_id}", "ページのいいねの数",
-                             params={"fields": PAGE_COUNT_FIELDS}, permission="pages_read_engagement")
-        except base.AdapterError as e:
-            if self._unreachable(e):
-                raise
-            return {}
-        return {name: body[name] for name in PAGE_COUNT_FIELDS.split(",")
-                if isinstance(body, dict) and type(body.get(name)) is int}
-
     def account_insights(self, user_id: str, *, since: str, until: str) -> dict:
         """ページ単位の日次（計画 段 1 の 2・`collect._collect_account_daily` が呼ぶ）。
 
@@ -1392,9 +1368,6 @@ class FacebookAdapter(base.Adapter):
         for name, alias in PAGE_DAILY_ALIASES.items():
             if name in metrics:
                 metrics[alias] = metrics[name]
-        if metrics:
-            metrics.update(self._page_counts())
-        metrics, unavailable = mask_small_page(metrics, unavailable)
         out = dict(metrics)
         if unavailable:
             out["unavailable"] = unavailable
@@ -1587,10 +1560,6 @@ class FacebookAdapter(base.Adapter):
         # ページの日次の指標を 1 つずつ（計画 段 1 の本番の確かめ ①・G-7）。v26 で外れた名前は
         # Meta が 4xx で断るので ×（`PAGE_DAILY_METRICS` から外す候補）。値が無いだけ（ページの
         # 規模で数が出ないなど）は「―」。読むだけ。
-        try:
-            counts = self._page_counts()
-        except Exception:   # noqa: BLE001 — いいねの数が読めなくても、指標の検査は続ける
-            counts = {}
         for name in PAGE_DAILY_METRICS:
             key, label = "page_insights." + name, "ページの日次 " + name
             try:
@@ -1607,10 +1576,7 @@ class FacebookAdapter(base.Adapter):
                         + "）。PAGE_DAILY_METRICS から外す候補です",
                         http_status=getattr(e, "http_status", None))
                 continue
-            small = mask_small_page({**counts, name: value})[1].get(name) if counts and value is not None else None
-            if small:
-                row(key, label, "read_insights", None, "unavailable: " + small)
-            elif value is None:
+            if value is None:
                 row(key, label, "read_insights", None,
                     "unavailable: 応答に値がありません（ページの規模で数が出ないことがあります）")
             else:
@@ -1738,28 +1704,6 @@ def _day_value(row):
                     for k, v in value.items())):
         return dict(value)
     return None
-
-
-def mask_small_page(metrics, unavailable=None) -> tuple:
-    """いいねが 100 に満たない頁の日次から insights の数を外し、`unavailable` に理由を書く。
-
-    `(metrics, unavailable)` の新しい dict を返す（渡した物は変えない・2 度当てても同じ）。採取と、
-    この決まりより前に 0 で書かれた台帳の行を読むとき（`measured.load`）の両方が使う。
-    いいねの数が無い行は、フォロワーの数で判じる（そのときは判じた元の `page_follows` も残す）。
-    """
-    metrics, unavailable = dict(metrics or {}), dict(unavailable or {})
-    key = next((k for k in ("fan_count", "followers_count", "page_follows")
-                if type(metrics.get(k)) is int), None)
-    if key is None or metrics[key] >= PAGE_INSIGHTS_MIN_LIKES:
-        return metrics, unavailable
-    label = "いいね" if key == "fan_count" else "フォロワー"
-    for name in PAGE_DAILY_METRICS:
-        if name not in metrics or (key != "fan_count" and name == "page_follows"):
-            continue
-        value = metrics.pop(name)
-        unavailable[name] = (f"{PAGE_INSIGHTS_UNMEASURABLE}: {label} {metrics[key]}。"
-                             f"Meta が返した値 {value} は実際の数と読めません")
-    return metrics, unavailable
 
 
 def _since(rows: list, since) -> list:

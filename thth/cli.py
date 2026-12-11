@@ -3451,19 +3451,12 @@ def show_measured(result: dict) -> int:
         print(f"アカウント日次 {len(daily)} 日分")
         for row in daily:
             metrics = row.get("metrics") or {}
-            unavailable = row.get("unavailable") or {}
-            # いいね 100 未満の facebook の頁: 「媒体が返さない」でも「採り漏れ」でもなく、測れない。
-            unmeasurable = sorted(k for k, why in unavailable.items()
-                                  if str(why).startswith("測れない"))
-            row_missing = [k for k in row.get("missing") or [] if k not in unmeasurable]
+            row_missing = row.get("missing") or []
             missing_text = ("  ⚠この日に無い: " + ", ".join(row_missing)
                             if row_missing else "")
             # 媒体が断った・返さなかった指標（facebook のページの日次・Meta 計画 段 1）。
-            refused = sorted(set(unavailable) - set(unmeasurable))
-            if refused:
-                missing_text += "  （媒体が返さない: " + ", ".join(refused) + "）"
-            if unmeasurable:
-                missing_text += "  （測れない・いいね 100 未満の頁: " + ", ".join(unmeasurable) + "）"
+            if row.get("unavailable"):
+                missing_text += "  （媒体が返さない: " + ", ".join(sorted(row["unavailable"])) + "）"
             # 4.5.4: いつ数えたか（無い古い行は出さない）。
             seen = jst.parse(row.get("collected_at")) if row.get("collected_at") else None
             seen_text = f"  数えた {jst.to_jst(seen).strftime('%m/%d %H:%M')}" if seen else ""
@@ -3492,15 +3485,8 @@ def show_measured(result: dict) -> int:
         print("欠けている指標（アカウント日次）: **日次の台帳がありません**"
               "（採っていないので、欠けているかどうかも判りません）")
     else:
-        unmeasurable = {k for row in daily for k, why in (row.get("unavailable") or {}).items()
-                        if str(why).startswith("測れない")}
-        missing_daily = [k for k in missing_daily if k not in unmeasurable]
         print("欠けている指標（アカウント日次）: "
               + (", ".join(missing_daily) if missing_daily else "無し"))
-        if unmeasurable:
-            print("測れない指標（アカウント日次）: " + ", ".join(sorted(unmeasurable))
-                  + "（Meta の頁の数は、いいね 100 以上の頁だけ。見られていないという意味ではありません。"
-                    "投稿ごとの数は上のとおり取れています）")
     broken = result["broken"]
     print("**読めなかったファイル**: " + (", ".join(broken) if broken else "無し"))
 

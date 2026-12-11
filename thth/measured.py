@@ -466,11 +466,6 @@ def load(account_name: str, *, observation_metadata: bool = False) -> dict:
                 broken.append(name)
                 continue
             for row in rows:
-                if account_cfg.get("media") == "facebook":
-                    # 100 未満の頁の 0 は「測れない」（12/12 より前の行は 0 のまま台帳にある・台帳は直さない）。
-                    from .adapters import facebook
-                    masked, why = facebook.mask_small_page(row.get("metrics"), row.get("unavailable"))
-                    row = {**row, "metrics": masked, "unavailable": why}
                 seen_daily_metrics.update((row.get("metrics") or {}).keys())
                 account_daily.append({
                     "date": row.get("date"), "metrics": row.get("metrics"),

@@ -151,7 +151,7 @@ def _metric_rows(names, value=7):
 
 
 def test_ページの日次は表の指標をまとめて訊き最後の値を採りフォロワーを別名でも持つ():
-    with fake_graph({("GET", f"{V}/{PAGE}"): (200, {"fan_count": 500, "followers_count": 7}), ("GET", f"{V}/{PAGE}/insights"): (200, _metric_rows(fb.PAGE_DAILY_METRICS))}) as (url, calls):
+    with fake_graph({("GET", f"{V}/{PAGE}/insights"): (200, _metric_rows(fb.PAGE_DAILY_METRICS))}) as (url, calls):
         out = adapter(url).account_insights(PAGE, since="1", until="2")
     assert calls[0]["query"]["metric"] == [",".join(fb.PAGE_DAILY_METRICS)]
     assert calls[0]["query"]["period"] == ["day"]
@@ -163,7 +163,7 @@ def test_ページの日次は表の指標をまとめて訊き最後の値を�
 def test_応答に無い指標は0で埋めずunavailableに名前を書く():
     dropped = fb.PAGE_DAILY_METRICS[3]
     names = [n for n in fb.PAGE_DAILY_METRICS if n != dropped]
-    with fake_graph({("GET", f"{V}/{PAGE}"): (200, {"fan_count": 500, "followers_count": 7}), ("GET", f"{V}/{PAGE}/insights"): (200, _metric_rows(names))}) as (url, _):
+    with fake_graph({("GET", f"{V}/{PAGE}/insights"): (200, _metric_rows(names))}) as (url, _):
         out = adapter(url).account_insights(PAGE, since="1", until="2")
     assert dropped not in out and set(out["unavailable"]) == {dropped}
 
@@ -177,9 +177,9 @@ def test_まとめて断られたら1つずつ訊き直し断られた名前だ�
             return 400, {"error": {"message": f"(#100) The value must be a valid insights metric: {dead}", "code": 100}}
         return 200, _metric_rows([metric], value=3)
 
-    with fake_graph({("GET", f"{V}/{PAGE}"): (200, {"fan_count": 500, "followers_count": 7}), ("GET", f"{V}/{PAGE}/insights"): insights}) as (url, calls):
+    with fake_graph({("GET", f"{V}/{PAGE}/insights"): insights}) as (url, calls):
         out = adapter(url).account_insights(PAGE, since="1", until="2")
-    assert len(calls) == 1 + len(fb.PAGE_DAILY_METRICS) + 1   # 最後の 1 はいいねの数
+    assert len(calls) == 1 + len(fb.PAGE_DAILY_METRICS)
     assert set(out["unavailable"]) == {dead} and "valid insights metric" in out["unavailable"][dead]
     assert all(out[n] == 3 for n in fb.PAGE_DAILY_METRICS if n != dead)
     assert TOKEN not in json.dumps(out)
@@ -195,58 +195,6 @@ def test_ページの日次の網の失敗と権限は上げる():
             adapter(url).account_insights(PAGE, since="1", until="2")
     with pytest.raises(base.AdapterError, match="違う id"):
         adapter("http://127.0.0.1:9").account_insights("999", since="1", until="2")
-
-
-def test_いいね100未満の頁の日次は0でなく測れないにし頁の欄のフォロワーは残す():
-    for likes, masked in ((0, True), (99, True), (100, False)):
-        with fake_graph({("GET", f"{V}/{PAGE}/insights"): (200, _metric_rows(fb.PAGE_DAILY_METRICS, value=0)),
-                         ("GET", f"{V}/{PAGE}"): (200, {"fan_count": likes, "followers_count": 42})}) as (url, _):
-            out = adapter(url).account_insights(PAGE, since="1", until="2")
-        assert out["followers_count"] == 42 and out["fan_count"] == likes
-        if masked:
-            assert set(out["unavailable"]) == set(fb.PAGE_DAILY_METRICS)
-            assert not set(out) & set(fb.PAGE_DAILY_METRICS)
-            assert all(why.startswith("測れない") and f"いいね {likes}" in why for why in out["unavailable"].values())
-        else:
-            assert "unavailable" not in out and out["page_media_view"] == 0
-
-
-def test_いいねの数が断られたらフォロワーの数で判じ_網の失敗は上げる():
-    rows = _metric_rows(fb.PAGE_DAILY_METRICS, value=5)
-    denied = (403, {"error": {"message": "(#10) permission", "code": 10}})
-    with fake_graph({("GET", f"{V}/{PAGE}/insights"): (200, rows), ("GET", f"{V}/{PAGE}"): denied}) as (url, _):
-        out = adapter(url).account_insights(PAGE, since="1", until="2")
-    assert out["page_follows"] == out["followers_count"] == 5 and "page_media_view" not in out
-    assert "Meta が返した値 5" in out["unavailable"]["page_media_view"]
-    down = (500, {"error": {"message": "down", "code": 2}})
-    with fake_graph({("GET", f"{V}/{PAGE}/insights"): (200, rows), ("GET", f"{V}/{PAGE}"): down}) as (url, _):
-        with pytest.raises(base.AdapterError):
-            adapter(url).account_insights(PAGE, since="1", until="2")
-
-
-def test_台帳に残った古い0の行も読むときに測れないにする(tmp_path, monkeypatch, capsys):
-    from thth import cli, measured
-    old = {**{n: 0 for n in fb.PAGE_DAILY_METRICS}, "followers_count": 0}
-    large = {**old, "page_follows": 150, "followers_count": 150}
-    daily = tmp_path / "account"
-    daily.mkdir()
-    ledger = daily / "alpha-2026-12.ndjson"
-    ledger.write_text("".join(json.dumps({"account": "alpha", "date": d, "metrics": m}) + "\n"
-                              for d, m in (("2026-12-10", old), ("2026-12-11", large))))
-    before = ledger.read_bytes()
-    monkeypatch.setattr(measured.accounts_mod, "load_account", lambda name: {"media": "facebook"})
-    monkeypatch.setattr(measured.accounts_mod, "data_dirs", lambda *a, **k: {
-        "insights_posts": str(tmp_path / "none"), "insights_account": str(daily)}, raising=False)
-    small, big = measured.load("alpha")["account_daily"]
-    assert small["metrics"] == {"page_follows": 0, "followers_count": 0}
-    assert small["unavailable"]["page_media_view"].startswith("測れない")
-    assert big["metrics"] == large and "unavailable" not in big
-    assert ledger.read_bytes() == before
-    assert cli.main(["measured", "alpha"]) == 0
-    text = capsys.readouterr().out
-    line = next(x for x in text.splitlines() if x.strip().startswith("2026-12-10"))
-    assert "page_media_view=0" not in line and "測れない・いいね 100 未満の頁" in line
-    assert "⚠この日に無い" not in line and "媒体が返さない" not in line
 
 
 def test_collectは取れない指標を行のunavailableに分けて残す(tmp_path, monkeypatch):
