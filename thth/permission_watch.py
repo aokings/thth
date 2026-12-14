@@ -12,7 +12,7 @@ Meta は使わない権限を止めることがある: Platform Terms 7(e)(iii) 
 | `runs-*.ndjson` の `permission_keepalive`（status ok） | 最小の読みで使った権限（`permission` の鍵） |
 | `sent/`（`sent_at`・`reply_to`・`retracted_at`） | 投稿・返信・取り下げの権限 |
 | `.token` の `obtained_at` | 認可で使った権限（`auth_log` のログには成功の印が無いので、こちらを読む） |
-| 広告の `snapshot.json` の `last_ok_at`・`ops/` の `result: ok` | `ads_read`・`ads_management` |
+| 広告の `snapshot.json` の `last_ok_at`・`ops/` のうち Meta に 1 回でも書けた操作（`_wrote`） | `ads_read`・`ads_management` |
 
 `meta_usage.json` は最新の 1 応答しか持たず成功か分からないので、日付には使わず、最小の読みを控える判断にだけ使う。
 `collect` の ok は 1 本の失敗も無かった回で、権限ごとの呼び出しを 1 つずつ記録したものではない（見立て）。
@@ -29,9 +29,13 @@ Meta の待ちの間と、使用率が 50% を超えている間は打たない�
 **(b)** 広告の段の数は `thth/meta/calls.py`。**(c)** 期限の台帳は `.token` の `data_access_expires_at` と、
 人が読んで入れる Data Use Checkup の期日（`state/_meta/ledger.json`）。
 
+**決めた知らせ**（`settled`・`thth admin meta settle`）: 「放っておく」「今は押さない」と決めた知らせは、次に見る日まで
+board と observe に出さない。対象は `SETTLE_CODES` の 2 つだけで、口座と権限まで名指しする（同じ口座のほかの権限は鳴る）。
+次に見る日が来たらまた鳴る。`watch` には決めた物として並べ続ける。
+
 **知らせの先は hub**: `thth board --json` の各口座の `stuck` と、管理者の observe の 1 行。本物の止まりが先で、
 ここの行はその口座に止まりが無いときだけ出る。アプリ全体の話は持ち主の口座 1 つに載せる（同じ話を並べない）。
-読むだけで、keepalive と set のほかは何も書かない。
+読むだけで、keepalive・set・settle のほかは何も書かない。
 """
 from __future__ import annotations
 
@@ -189,7 +193,8 @@ NOTICE_REFUSALS = ("data_access_expired", "duc_overdue", "permission_unused", "d
 KEEPALIVE_REFUSALS = ("permission_keepalive_denied", "permission_keepalive_failed", "permission_keepalive_no_target",
                       "permission_keepalive_withheld",
                       "keepalive_quota_high", "keepalive_tried_today", "keepalive_next_run", "meta_rate_waiting")
-LEDGER_REFUSALS = ("meta_ledger_key_unknown", "meta_ledger_value_invalid", "meta_ledger_unreadable")
+LEDGER_REFUSALS = ("meta_ledger_key_unknown", "meta_ledger_value_invalid", "meta_ledger_unreadable",
+                   "meta_settle_invalid", "meta_settle_not_found")
 
 
 # ---------------------------------------------------------------- 台帳（人が読んで入れる値）
@@ -250,6 +255,55 @@ def set_ledger(key, value, *, by, now=None) -> dict:
     row.setdefault("updated", {})[key] = {"at": jst.iso(now or jst.now_jst()), "by": by}
     secrets_fs.atomic_write_json(ledger_path(), row)
     return row
+
+
+# 決めて黙らせられる知らせ。期限を過ぎると止まるもの（データの期限・DUC）と、割った知らせは黙らせない。
+SETTLE_CODES = ("permission_unused", "ads_tier_ready")
+SETTLE_MAX_DAYS = 90        # 次に見る日はここまで（決めたまま忘れない）
+
+
+def _settle_key(row) -> tuple:
+    return row.get("code"), row.get("account"), row.get("permission")
+
+
+def settle(code, *, until=None, note=None, account=None, permission=None, clear=False, by, now=None) -> dict:
+    """「決めた・次に見る日」を台帳に書く（`clear` は外す）。同じ知らせにもう一度打つと置き換える。"""
+    now = now or jst.now_jst()
+    target = {"code": code, "account": account, "permission": permission}
+    named = permission in PERMISSIONS if code == "permission_unused" else account is None and permission is None
+    if code not in SETTLE_CODES or not named:
+        raise LedgerRefused("meta_settle_invalid")
+    ledger = read_ledger()
+    if ledger.get("unreadable"):
+        raise LedgerRefused("meta_ledger_unreadable")
+    rows = [row for row in ledger.get("settled") or [] if isinstance(row, dict)]
+    rest = [row for row in rows if _settle_key(row) != _settle_key(target)]
+    if clear:
+        if len(rest) == len(rows):
+            raise LedgerRefused("meta_settle_not_found")
+    else:
+        try:
+            days = (datetime.date.fromisoformat(until) - now.date()).days
+        except (TypeError, ValueError):
+            raise LedgerRefused("meta_settle_invalid") from None
+        if not 0 < days <= SETTLE_MAX_DAYS or not (note or "").strip():
+            raise LedgerRefused("meta_settle_invalid")
+        rest.append({**target, "until": until, "note": " ".join(note.split()), "by": by, "at": jst.iso(now)})
+    ledger["settled"] = rest
+    secrets_fs.atomic_write_json(ledger_path(), ledger)
+    return target if clear else rest[-1]
+
+
+def _settled(ledger, now) -> list:
+    """まだ次に見る日が来ていない「決めた」行。壊れた行は無いものとして扱う（知らせは鳴る）。"""
+    out = []
+    for row in ledger.get("settled") if isinstance(ledger.get("settled"), list) else []:
+        try:
+            if row["code"] in SETTLE_CODES and now.date() < datetime.date.fromisoformat(row["until"]):
+                out.append(row)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 # ---------------------------------------------------------------- 記録を読む
@@ -363,6 +417,20 @@ def _data_access(cfg, now):
     return access if access else None
 
 
+def _wrote(row) -> bool:
+    """その操作で Meta に 1 回でも書けたか。止める操作は対象 0 件でも `ok` になる（12/14: 11/23 の `pause --all` は
+    0 件で何も書いていないのに「使った」と数え、42 日を 21 日と言っていた）。`resume`・`watch` は Meta に書かない。"""
+    def some(part):
+        return len(part.get("targets") or []) > len(part.get("failed") or [])
+    op = row.get("op")
+    if op == "pause":
+        return some(row)
+    if op == "stop":   # 「止まった」と確かめられなかった回でも、書けた物があれば使っている
+        steps = row.get("steps") if isinstance(row.get("steps"), dict) else {}
+        return some(steps.get("pause") or {}) or (steps.get("spend_cap") or {}).get("ok") is True
+    return op not in ("resume", "watch") and row.get("result") == "ok"
+
+
 def _ad_row(name, now):
     from .ads import ledger, ops, watch
     cfg = ledger.load(name)
@@ -373,7 +441,7 @@ def _ad_row(name, now):
     _note(found, "ads_snapshot", jst.parse(snapshot.get("last_ok_at")))
     for row in ops.read_ops(name):
         at = jst.parse(row.get("at"))
-        if row.get("result") == "ok":
+        if _wrote(row):
             _note(found, "ads_op", at)
         plan = row.get("plan") if isinstance(row.get("plan"), dict) else {}
         created = row.get("created") if isinstance(row.get("created"), dict) else {}
@@ -560,8 +628,11 @@ def _permission_notice(rows) -> dict | None:
     return notice
 
 
-def _notices(permissions, users, rows, duc, tier, ledger) -> list:
+def _notices(permissions, users, rows, duc, tier, settled) -> list:
     out = []
+    muted = {_settle_key(row) for row in settled}
+    permissions = [row for row in permissions if ("permission_unused", None, row["permission"]) not in muted]
+    users = [row for row in users if ("permission_unused", row["account"], row["permission"]) not in muted]
     notice = _permission_notice(permissions)
     if notice:
         out.append(notice)
@@ -590,7 +661,7 @@ def _notices(permissions, users, rows, duc, tier, ledger) -> list:
     elif duc["state"] == "due_soon":
         out.append(_notice("duc_due_soon", f"Data Use Checkup の期日まで残り {duc['days_left']} 日です（{duc['due']}）",
                            None, "yellow"))
-    if tier["adaccounts"] and tier["tier"] == "limited" and tier["meets"]:
+    if tier["adaccounts"] and tier["tier"] == "limited" and tier["meets"] and ("ads_tier_ready", None, None) not in muted:
         out.append(_notice("ads_tier_ready", f"Marketing API の Full の条件に届きました（15 日で {tier['calls_15d']} 回"
                            f"・直近 {tier['last_n']} 回のエラー率 {tier['error_rate']:.1%}）", None, "yellow"))
     if tier["adaccounts"] and tier["tier"] == "full" and not tier["meets"]:
@@ -615,10 +686,11 @@ def _view(rows, now) -> dict:
     users = _user_rows(rows, watched, now)
     duc = _duc(ledger, now)
     tier = _ads_tier(rows, ledger, now)
+    settled = _settled(ledger, now)
     return {"generated_at": jst.iso(now), "permissions": permissions, "accounts": users,
             "data_access": [{"account": row["name"], **row["data_access"]} for row in rows if row["data_access"]],
             "duc": duc, "ads_tier": tier, "cannot_say": "meta_ledger_unreadable" if unreadable else None,
-            "notices": _notices(permissions, users, rows, duc, tier, ledger),
+            "notices": _notices(permissions, users, rows, duc, tier, settled), "settled": settled,
             "representative": _representative(rows, permissions)}
 
 

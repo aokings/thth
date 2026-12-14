@@ -1720,6 +1720,25 @@ ENTRIES = {
         "doors": ("cli",),
         "since": "5.13.0",
     },
+    "meta_settle_invalid": {
+        "kind": "refusal",
+        "why": ("黙らせる知らせは permission_unused（権限を名指し）と ads_tier_ready の 2 つで、"
+                "次に見る日（明日から 90 日先まで）と決めたことの 1 行が要ります。"),
+        "fix": ("`thth admin meta settle permission_unused --permission <権限> [--account <口座>] "
+                "--until <YYYY-MM-DD> --note <決めたこと> --by <名前>` の形で打ち直してください"),
+        "better": "次に見る日を、決めが変わりうる日（申請を出す日など）に合わせると、見直しを忘れません",
+        "doors": ("cli",),
+        "since": "6.5.0",
+    },
+    "meta_settle_not_found": {
+        "kind": "refusal",
+        "why": "その知らせの「決めた」は台帳にありません。",
+        "fix": "`thth admin meta watch` の「決めた」の行と同じ知らせ・口座・権限で打ち直してください",
+        "command": "thth admin meta watch",
+        "better": "次に見る日が来た物は、外さなくてもまた鳴ります",
+        "doors": ("cli",),
+        "since": "6.5.0",
+    },
     "meta_ledger_unreadable": {
         "kind": "cannot_say",
         "why": "権限の見張りの台帳（state/_meta/ledger.json）を読めません。",

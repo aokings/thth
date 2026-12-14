@@ -3,6 +3,7 @@
 - `watch`: 権限ごとの最後に成功した日・期限の台帳・広告の段の数（読むだけ）。
 - `keepalive`: 読むだけの権限に最小の読み（timer が 1 日 1 回打つ・`thth systemd --meta-keepalive`）。
 - `ledger`・`set`: 人が読んで入れる値（Data Use Checkup の期日・広告の段・Advanced の権限）。
+- `settle`: もう決めた知らせを、次に見る日まで鳴らさない（決めた人・理由・日付が残る）。
 
 **CLI だけ・MCP には出さない**（管理者の口）。
 """
@@ -37,6 +38,9 @@ def _render_watch(view) -> None:
     for row in view["notices"]:
         print(f"知らせ {row['code']}: {row['what']}")
         print(f"  {refusal.FIX}{row['fix']}")
+    for row in view["settled"]:
+        name = "・".join(part for part in (row["code"], row.get("account"), row.get("permission")) if part)
+        print(f"決めた {name}: {row.get('note')}（次に見る日 {row['until']}・{row.get('by')}）")
 
 
 def _render_ledger(view) -> None:
@@ -81,6 +85,21 @@ def cmd_set(args) -> int:
     return 0
 
 
+def cmd_settle(args) -> int:
+    try:
+        row = watch.settle(args.code, until=args.until, note=args.note, account=args.account,
+                           permission=args.permission, clear=args.clear, by=args.by)
+    except watch.LedgerRefused as e:
+        return refusal.emit(args, e.code)
+    if args.json:
+        _print_json({"ok": True, "cleared": args.clear, "settled": row})
+    elif args.clear:
+        print(f"「決めた」を外しました: {args.code}（条件に当たっていればまた鳴ります）")
+    else:
+        print(f"決めたと書きました: {args.code}（{row['until']} にまた鳴ります）")
+    return 0
+
+
 def cmd_keepalive(args) -> int:
     result = watch.keepalive(dry_run=args.dry_run)
     if args.json:
@@ -114,3 +133,13 @@ def register_admin(commands) -> None:
     p.add_argument("--by", required=True)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_set)
+    p = operations.add_parser("settle", help="もう決めた知らせを、次に見る日まで鳴らさない")
+    p.add_argument("code", help="permission_unused（--permission が要る・口座の話なら --account も）か ads_tier_ready")
+    p.add_argument("--account", help="口座ごとの 90 日の知らせなら、その口座")
+    p.add_argument("--permission", help="権限の名前")
+    p.add_argument("--until", help=f"次に見る日 YYYY-MM-DD（明日から {watch.SETTLE_MAX_DAYS} 日先まで・その日からまた鳴る）")
+    p.add_argument("--note", help="決めたこと（1 行）")
+    p.add_argument("--clear", action="store_true", help="「決めた」を外す")
+    p.add_argument("--by", required=True)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_settle)

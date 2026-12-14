@@ -764,3 +764,103 @@ def test_監査5281_打てない口座が名前順で先でも打てる口座に
               scopes=["threads_business_basic"])
     plan = pw._plan(pw._rows(NOW), pw._view(pw._rows(NOW), NOW))
     assert [(row["name"], permission) for row, permission in plan] == [("b-ig", "threads_business_basic")]
+
+
+# ---------------------------------------------------------------- 12/14: 0 件の止めと「決めた・次に見る日」
+
+def _op(name, days, **row):
+    path = os.path.join(ads_ledger.state_dir_for(name), "ops")
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, f"op-{days}-{row['op']}.json"), "w", encoding="utf-8") as stream:
+        json.dump({"at": jst.iso(ago(days)), "op_id": f"{days}", **row}, stream)
+
+
+@pytest.mark.parametrize("row, counted", [
+    ({"op": "pause", "result": "ok", "targets": [], "failed": []}, False),
+    ({"op": "pause", "result": "ok", "targets": ["1"], "failed": []}, True),
+    ({"op": "pause", "result": "failed", "targets": ["1"], "failed": [{"id": "1", "error": "x"}]}, False),
+    ({"op": "pause", "result": "failed", "targets": ["1", "2"], "failed": [{"id": "1", "error": "x"}]}, True),
+    ({"op": "stop", "result": "ok", "steps": {"pause": {"ok": True, "targets": [], "failed": []}}}, False),
+    ({"op": "stop", "result": "unconfirmed", "steps": {"pause": {"targets": ["1"], "failed": []}}}, True),
+    ({"op": "stop", "result": "ok", "steps": {"pause": {"targets": []}, "spend_cap": {"ok": True}}}, True),
+    ({"op": "resume", "result": "ok"}, False),
+    ({"op": "watch", "result": "ok"}, False),
+    ({"op": "lower", "result": "ok"}, True)])
+def test_Metaに書かなかった広告の操作は使ったと数えない(world, row, counted):
+    name = world.add_ads("a-ads", obtained=50)
+    _op(name, 30, op="boost", result="ok")
+    _op(name, 2, **row)
+    assert row_of(pw.build(), "ads_management")["days_idle"] == (2 if counted else 30)
+
+
+def test_決めた権限は次に見る日まで鳴らず_ほかの権限と口座は鳴る(world, frozen_now_jst):
+    for name in ("a-threads", "b-threads"):
+        world.add(name, obtained=83, scopes=["threads_content_publish", "threads_delete"])
+    world.add("c-threads")
+    fresh_all(world, "c-threads")
+    pw.settle("permission_unused", account="a-threads", permission="threads_content_publish",
+              until="2026-11-25", note="放っておく", by="masaru")
+    whats = {row["account"]: row["what"] for row in pw.build()["notices"]}
+    assert "権限 1 件" in whats["a-threads"] and "threads_delete" in whats["a-threads"]
+    assert "権限 2 件" in whats["b-threads"]
+    pw.settle("permission_unused", account="a-threads", permission="threads_delete",
+              until="2026-11-25", note="放っておく", by="masaru")
+    view = pw.build()
+    assert "a-threads" not in pw.stuck_rows(view) and "b-threads" in pw.stuck_rows(view)
+    assert len(view["settled"]) == 2 and len(view["accounts"]) == 4   # 見る表からは消えない
+    frozen_now_jst(datetime.datetime(2026, 11, 25, 0, 1, tzinfo=jst.JST))
+    assert "a-threads" in pw.stuck_rows(pw.build())
+
+
+def test_アプリ全体の権限の知らせも決めれば黙る(world):
+    world.add("a-threads")
+    fresh_all(world, "a-threads")
+    world.add_ads("a-ads", obtained=22)
+    world.run("a-ads", "noop", 1, state=ads_ledger.state_dir_for("a-ads"))
+    assert any("ads_management" in row["what"] or "ads_read" in row["what"] for row in pw.build()["notices"])
+    for permission in ("ads_management", "ads_read"):
+        pw.settle("permission_unused", permission=permission, until="2026-11-30", note="申請のあと", by="t")
+    assert pw.build()["notices"] == []
+
+
+def test_Fullの知らせは決めれば黙り_外せばまた鳴る(world, capsys):
+    world.add("a-threads")
+    fresh_all(world, "a-threads")
+    world.add_ads("a-ads")
+    write_calls(calls.path_beside(ads_ledger.usage_path_for("a-ads")))
+    assert [row["code"] for row in pw.build()["notices"]] == ["ads_tier_ready"]
+    assert cli.main(["admin", "meta", "settle", "ads_tier_ready", "--until", "2026-12-20",
+                     "--note", "申請の束と一緒に出す", "--by", "masaru"]) == 0
+    assert pw.build()["notices"] == [] and pw.board_cell(pw.build())["notices"] == []
+    capsys.readouterr()
+    assert cli.main(["admin", "meta", "watch"]) == 0
+    assert "決めた ads_tier_ready: 申請の束と一緒に出す（次に見る日 2026-12-20・masaru）" in capsys.readouterr().out
+    assert cli.main(["admin", "meta", "settle", "ads_tier_ready", "--clear", "--by", "masaru"]) == 0
+    assert [row["code"] for row in pw.build()["notices"]] == ["ads_tier_ready"]
+    assert cli.main(["admin", "meta", "settle", "ads_tier_ready", "--clear", "--by", "masaru"]) != 0
+    assert "meta_settle_not_found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("values", [
+    {"code": "data_access_expired"}, {"code": "permission_unused"}, {"code": "permission_unused", "permission": "nope"},
+    {"code": "ads_tier_ready", "account": "a"}, {"code": "ads_tier_ready", "until": "2026-11-20"},
+    {"code": "ads_tier_ready", "until": "2027-02-19"}, {"code": "ads_tier_ready", "until": "来年"},
+    {"code": "ads_tier_ready", "note": " "}])
+def test_決めたの断り(world, values):
+    with pytest.raises(pw.LedgerRefused) as caught:
+        pw.settle(**{"until": "2026-11-30", "note": "x", "by": "t", **values})
+    assert caught.value.code == "meta_settle_invalid"
+    assert not os.path.exists(pw.ledger_path())
+
+
+def test_壊れた決めたの行は無いものとして鳴る(world):
+    world.add("a-threads")
+    fresh_all(world, "a-threads")
+    world.add_ads("a-ads")
+    write_calls(calls.path_beside(ads_ledger.usage_path_for("a-ads")))
+    pw.set_ledger("ads_tier", "limited", by="t")
+    ledger = pw.read_ledger()
+    ledger["settled"] = ["x", {"code": "ads_tier_ready", "until": "いつか"}, {"until": "2026-12-01"}]
+    with open(pw.ledger_path(), "w", encoding="utf-8") as stream:
+        json.dump(ledger, stream)
+    assert [row["code"] for row in pw.build()["notices"]] == ["ads_tier_ready"]
