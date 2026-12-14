@@ -119,7 +119,8 @@ COMMANDS += ['admin plaza unhide']
 # 段 E（共有アプリの柵）: 全口座の合計と媒体ごとのアプリ全体の上限（読むだけ・--json は 1 つの値）。
 COMMANDS += ['media app-usage']
 # 段 M5（権限の不使用の見張り）: 見る・台帳・最小の読み（--json は 1 つの値）。
-COMMANDS += ['admin meta watch', 'admin meta ledger', 'admin meta set', 'admin meta keepalive']
+COMMANDS += ['admin meta watch', 'admin meta ledger', 'admin meta set', 'admin meta keepalive',
+             'admin meta settle']
 # 段 M3（読むだけの最小の口）: 埋め込み・予定・広告のカタログ／リード／ネットワーク／ショップ。
 COMMANDS += ['embed', 'upcoming', 'ads catalog list', 'ads catalog products', 'ads leads', 'ads network', 'ads shop']
 # 段 M4（書く最小の口・二段確認）: ページの行動ボタン・ライブ・DM（--json は 1 つの値・断りは {"ok": false, …}）。
